@@ -87,7 +87,12 @@ export function resolveInside(root: string, requested: string, what = "outputDir
   // Forward and back slashes both separate on Windows; treat them alike everywhere
   // so "..\\x" cannot slip past a posix-only check.
   const segments = requested.split(/[\\/]+/);
-  if (isAbsolute(requested) || /^[A-Za-z]:/.test(requested) || requested.startsWith("\\\\") || requested.startsWith("//")) {
+  // A leading slash of either kind means "from the root" whatever the host OS
+  // (path.isAbsolute("\\x") is false on Linux, but the caller meant a root
+  // path); drive letters and UNC prefixes are refused everywhere for the same
+  // reason, so the sandbox behaves the same on the Windows dev box and the
+  // Linux CI runner.
+  if (isAbsolute(requested) || /^[\\/]/.test(requested) || /^[A-Za-z]:/.test(requested)) {
     throw new Error(`invalid params: ${what} must be relative to the export root, got an absolute path: ${requested}`);
   }
   if (segments.some((s) => s === "..")) {
