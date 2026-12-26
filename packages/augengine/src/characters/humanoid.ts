@@ -59,7 +59,7 @@ const PART_ALIASES: [string[], string][] = [
   [["shoulder", "clavicle", "collar", "collarbone"], "Shoulder"],
   [["arm", "upperarm", "uparm", "armupper"], "UpperArm"],
   [["forearm", "lowerarm", "elbow", "armlower", "forarm"], "LowerArm"],
-  [["hand", "wrist"], "Hand"],
+  [["hand", "wrist", "palm"], "Hand"],
   [["upleg", "upperleg", "thigh", "legupper", "femur"], "UpperLeg"],
   [["leg", "lowerleg", "calf", "shin", "knee", "leglower"], "LowerLeg"],
   [["foot", "ankle"], "Foot"],

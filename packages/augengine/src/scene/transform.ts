@@ -19,6 +19,33 @@ export interface TransformWorldCache {
   indexById: Map<EntityId, number>;
   /** Entity order, parent-first. */
   order: EntityId[];
+  /**
+   * Per-slot 16-float views into `worldMatrices` (see worldMatrixView), built
+   * lazily and dropped when `worldMatrices` is reallocated. Lets per-frame
+   * code read a matrix without allocating a fresh subarray each time.
+   */
+  views?: Float32Array[];
+  /** The `worldMatrices` array `views` were taken from. */
+  viewsOf?: Float32Array;
+}
+
+/**
+ * The world matrix in slot `i` as a 16-float view, cached on the cache object
+ * (a subarray is a heap object; renderers read hundreds of these per frame).
+ * Aliases `worldMatrices`, exactly like `worldMatrices.subarray(i * 16, i * 16 + 16)`.
+ */
+export function worldMatrixView(cache: TransformWorldCache, i: number): Float32Array {
+  let views = cache.views;
+  if (!views || cache.viewsOf !== cache.worldMatrices) {
+    views = cache.views = [];
+    cache.viewsOf = cache.worldMatrices;
+  }
+  let v = views[i];
+  if (!v) {
+    v = cache.worldMatrices.subarray(i * 16, i * 16 + 16);
+    views[i] = v;
+  }
+  return v;
 }
 
 // Reused across calls. The walk is synchronous and not reentrant.
@@ -131,5 +158,5 @@ export function getWorldMatrix(
 ): Float32Array | null {
   const idx = cache.indexById.get(id);
   if (idx === undefined) return null;
-  return cache.worldMatrices.subarray(idx * 16, idx * 16 + 16);
+  return worldMatrixView(cache, idx);
 }

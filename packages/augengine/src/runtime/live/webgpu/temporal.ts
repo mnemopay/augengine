@@ -34,6 +34,7 @@
  */
 
 import { CAMERA_FX_WGSL, TONEMAP_WGSL } from "./post-processing.js";
+import { STYLE_UNIFORM_FLOATS, packStyleUniform, spliceWgsl, styleFeatureMask, styleFeatures, styleWgsl, stylizePostActive, type ResolvedStylize, type StyleFeatures } from "./stylize.js";
 
 /** Radical inverse in `base` of `index` (1-based for Halton). */
 export function halton(index: number, base: number): number {
@@ -420,6 +421,35 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
 }
 `;
 
+/**
+ * TAA_WGSL with stylization spliced in (stylize.ts). The ink edge detect
+ * reads the jittered internal depth; while SSAO is off its coverage is
+ * accumulated in the history alpha (like TAA accumulates colour), so lines
+ * are anti-aliased over the jitter sequence instead of crawling by a pixel
+ * each frame. With SSAO on, the alpha holds AO and the ink is per-frame.
+ * Grade, halftone and ink go on the display output only (after the
+ * tonemap, before grain); the colour history stays linear and unstyled.
+ */
+export function stylizedTaaShader(f: StyleFeatures = { grade: true, ink: true, halftone: true }): string {
+  const binding = { anchor: "@group(0) @binding(7) var t_vel: texture_2d<f32>;\n", after: styleWgsl({ lutBinding: 8, uniformBinding: 9, depth: "t_depth", sampler: "s_lin" }, f) };
+  const grain = "  if (u.look2.w > 0.0) { shown = fx_grain(shown, frag.xy, u.look3.x, u.look2.w); }\n";
+  // Without ink the history alpha keeps its meaning (AO) and only the display output is styled.
+  if (!f.ink) return spliceWgsl(TAA_WGSL, [binding, { anchor: grain, before: "  shown = style_apply(shown, frag.xy, 0.0);\n" }]);
+  return spliceWgsl(TAA_WGSL, [
+    binding,
+    { anchor: "  let historyValid = (flagBits & 1u) != 0u;\n", before: "  let inkCover = clamp(textureLoad(t_cur, ic, 0).a, 0.0, 1.0);\n  let inkNow = style_ink_at(ic) * inkCover * inkCover;\n  let inkAcc = u_style.ink.x > 0.0 && !aoOn;\n" },
+    { anchor: "  var outAo = ao;\n", replace: "  var outAo = select(ao, inkNow, inkAcc);\n" },
+    // Ink history is accumulated only on the near side of an edge (this pixel's own depth is the
+    // closest in its cross, not sky, not a moving surface), which is where ink is drawn. Background
+    // pixels next to a silhouette reproject with the dilated foreground depth and would otherwise
+    // drag the foreground's ink behind a moving camera; there, and on sky, this frame's ink is used.
+    // Accumulated ink may also differ from this frame's by at most 0.35 (like the colour clip).
+    { anchor: "      outAo = select(1.0, mix(h.a, ao, 0.2), aoOn);\n", replace: "      let inkStable = dCenter < 1.0 && abs(dCenter - dClosest) < 1e-6 && !moving;\n      let inkHist = select(inkNow, mix(clamp(h.a, inkNow - 0.35, inkNow + 0.35), inkNow, 0.3), inkStable);\n      outAo = select(select(1.0, inkHist, inkAcc), mix(h.a, ao, 0.2), aoOn);\n" },
+    { anchor: "  var disp = max(outc + vec3<f32>(dl), vec3<f32>(0.0)) * outAo;\n", replace: "  var disp = max(outc + vec3<f32>(dl), vec3<f32>(0.0)) * select(1.0, outAo, aoOn);\n" },
+    { anchor: grain, before: "  shown = style_apply(shown, frag.xy, select(inkNow, outAo, inkAcc));\n" },
+  ]);
+}
+
 export interface TemporalFrame {
   /** Current frame's UNJITTERED view-projection inverse. */
   invViewProj: Float32Array;
@@ -493,6 +523,17 @@ export class TemporalResolver {
   aoHeight = 0;
   /** Index of the history texture written last frame (read this frame). */
   private last = 0;
+  // Stylization (stylize.ts): a second resolve pipeline, built on the first setStyle.
+  private displayFormat: GPUTextureFormat;
+  private style: ResolvedStylize | null = null;
+  private stylePipeline: GPURenderPipeline | null = null;
+  /** One stylized resolve per feature set (styleFeatureMask), compiled on first use. */
+  private stylePipelines = new Map<number, GPURenderPipeline>();
+  private styleGrade = false;
+  private styleBuf: GPUBuffer | null = null;
+  private styleScratch = new Float32Array(STYLE_UNIFORM_FLOATS);
+  private styleLutView: GPUTextureView | null = null;
+  private styleBindGroups: [GPUBindGroup | null, GPUBindGroup | null] = [null, null];
 
   /** Current-frame weight in the history blend (0.1 = 10% new). */
   feedback = 0.1;
@@ -505,6 +546,7 @@ export class TemporalResolver {
 
   constructor(device: GPUDevice, displayFormat: GPUTextureFormat) {
     this.device = device;
+    this.displayFormat = displayFormat;
     this.sampler = device.createSampler({
       label: "taa/linear",
       minFilter: "linear",
@@ -585,6 +627,62 @@ export class TemporalResolver {
     this.boundSources = null;
   }
 
+  /**
+   * Stylization of the display output (stylize.ts); null = the default
+   * resolve, exactly as before. The caller invalidates the history when this
+   * changes (the history alpha changes meaning).
+   */
+  setStyle(style: ResolvedStylize | null, lutView: GPUTextureView | null): void {
+    this.style = stylizePostActive(style) ? style : null;
+    if (!this.style) return;
+    const f = styleFeatures(this.style);
+    const mask = styleFeatureMask(f);
+    let pipeline = this.stylePipelines.get(mask);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({ label: `taa/resolve-stylized-${mask}`, code: stylizedTaaShader(f) });
+      pipeline = this.device.createRenderPipeline({
+        label: `taa/resolve-stylized-${mask}`,
+        layout: "auto",
+        vertex: { module, entryPoint: "vs_main" },
+        fragment: { module, entryPoint: "fs_main", targets: [{ format: "rgba16float" }, { format: this.displayFormat }] },
+      });
+      this.stylePipelines.set(mask, pipeline);
+    }
+    if (pipeline !== this.stylePipeline) this.styleBindGroups = [null, null];
+    this.stylePipeline = pipeline;
+    this.styleGrade = f.grade;
+    this.styleBuf ??= this.device.createBuffer({ label: "taa/style-uniform", size: STYLE_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.styleScratch.fill(Number.NaN);
+    if (lutView !== this.styleLutView) this.styleBindGroups = [null, null];
+    this.styleLutView = lutView;
+  }
+
+  private styleBindGroup(i: number): GPUBindGroup | null {
+    const cached = this.styleBindGroups[i];
+    if (cached) return cached;
+    const b = this.boundSources;
+    if (!b || !this.stylePipeline || !this.styleBuf || !this.styleLutView) return null;
+    const bg = this.device.createBindGroup({
+      label: `taa/bg-stylized-${i}`,
+      layout: this.stylePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: b.cur },
+        { binding: 1, resource: b.depth },
+        { binding: 2, resource: this.historyViews[1 - i]! },
+        { binding: 3, resource: this.aoBlurView ?? this.dummyAoView },
+        { binding: 4, resource: this.sampler },
+        { binding: 5, resource: { buffer: this.taaUniform } },
+        { binding: 6, resource: b.bloom },
+        { binding: 7, resource: b.vel },
+        // The LUT binding exists only in variants that grade (auto layout drops unused bindings).
+        ...(this.styleGrade ? [{ binding: 8, resource: this.styleLutView }] : []),
+        { binding: 9, resource: { buffer: this.styleBuf } },
+      ],
+    });
+    this.styleBindGroups[i] = bg;
+    return bg;
+  }
+
   private bind(cur: GPUTextureView, depth: GPUTextureView, bloom: GPUTextureView, vel: GPUTextureView): void {
     const b = this.boundSources;
     if (b && b.cur === cur && b.depth === depth && b.bloom === bloom && b.vel === vel) return;
@@ -615,6 +713,7 @@ export class TemporalResolver {
       ],
     });
     this.boundSources = { cur, depth, bloom, vel };
+    this.styleBindGroups = [null, null];
   }
 
   /**
@@ -691,9 +790,23 @@ export class TemporalResolver {
       ],
     };
     if (timing?.taa) desc.timestampWrites = timing.taa;
+    // A style on: the stylized resolve (same bindings + LUT + style uniform).
+    let pipeline = this.taaPipeline;
+    let bindGroup = this.taaBindGroups[write]!;
+    if (this.style && this.styleBuf) {
+      const sbg = this.styleBindGroup(write);
+      if (sbg) {
+        const ratio = this.outWidth > 0 ? this.inWidth / this.outWidth : 1;
+        if (packStyleUniform(this.styleScratch, this.style, this.inWidth, this.inHeight, ratio, frame.proj[10]!, frame.proj[14]!, frame.proj[5]!, true)) {
+          this.device.queue.writeBuffer(this.styleBuf, 0, this.styleScratch as unknown as BufferSource);
+        }
+        pipeline = this.stylePipeline!;
+        bindGroup = sbg;
+      }
+    }
     const pass = encoder.beginRenderPass(desc);
-    pass.setPipeline(this.taaPipeline);
-    pass.setBindGroup(0, this.taaBindGroups[write]!);
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
     pass.draw(3);
     pass.end();
     this.last = write;
@@ -713,6 +826,7 @@ export class TemporalResolver {
     this.aoBlurView = null;
     this.aoBlurBindGroup = null;
     this.taaBindGroups = [null, null];
+    this.styleBindGroups = [null, null];
     this.aoBindGroup = null;
   }
 
@@ -723,5 +837,9 @@ export class TemporalResolver {
     this.dummyAo.destroy();
     this.dummyBloom.destroy();
     this.dummyVel.destroy();
+    this.styleBuf?.destroy();
+    this.styleBuf = null;
+    this.stylePipeline = null;
+    this.stylePipelines.clear();
   }
 }

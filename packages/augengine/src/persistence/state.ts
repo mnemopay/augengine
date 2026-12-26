@@ -13,7 +13,7 @@
  */
 
 import type { Entity, EntityId, SceneSpec } from "../scene/types.js";
-import { Scene } from "../scene/scene.js";
+import { Scene, reviveSceneSpec } from "../scene/scene.js";
 
 export interface SceneSnapshot {
   schemaVersion: 1;
@@ -47,11 +47,18 @@ export function captureSnapshot(scene: Scene, opts: SnapshotOptions = {}): Scene
   };
 }
 
+/**
+ * Rebuild a Scene from a snapshot. `captureSnapshot` flattens typed arrays
+ * (skin inverse-bind matrices) into plain number arrays so they survive
+ * JSON; this is the inverse — without it a loaded save with skinned
+ * characters crashes the WebGPU renderer on its first frame
+ * (`inverseBindMatrices.subarray is not a function`).
+ */
 export function restoreSnapshot(snap: SceneSnapshot): Scene {
   if (snap.schemaVersion !== 1) {
     throw new Error(`unsupported snapshot schemaVersion: ${snap.schemaVersion}`);
   }
-  return new Scene(snap.spec);
+  return new Scene(reviveSceneSpec(snap.spec));
 }
 
 function cloneEntity(e: Entity): Entity {
@@ -65,8 +72,11 @@ function cloneEntity(e: Entity): Entity {
 
 function cloneComponent(c: unknown): unknown {
   if (c === null || typeof c !== "object") return c;
-  if (c instanceof Float32Array) return Array.from(c);
-  if (c instanceof Uint16Array) return Array.from(c);
+  // Any typed array (Float32Array inverse-bind matrices, Uint16Array joint
+  // indices, ...) becomes a plain number array; Object.entries on a typed
+  // array would otherwise produce an object keyed "0", "1", ... that neither
+  // JSON nor restoreSnapshot can turn back into a buffer.
+  if (ArrayBuffer.isView(c) && !(c instanceof DataView)) return Array.from(c as unknown as ArrayLike<number>);
   if (Array.isArray(c)) return c.map(cloneComponent);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(c as Record<string, unknown>)) {

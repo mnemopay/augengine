@@ -44,7 +44,10 @@ function run(state: GameState, actions: Action[]): GameState {
 function examineAll(c: CaseDef, s = newGame(c.id)): GameState {
   for (const room of c.rooms) {
     s = run(s, [{ type: "move", room: room.id }]);
-    for (const o of c.objects.filter((x) => x.room === room.id)) s = run(s, [{ type: "examine", objectId: o.id }]);
+    for (const o of c.objects.filter((x) => x.room === room.id)) {
+      s = run(s, [{ type: "examine", objectId: o.id }]);
+      for (const d of o.details ?? []) s = run(s, [{ type: "inspect", objectId: o.id, detail: d.id }]);
+    }
   }
   return run(s, [{ type: "move", room: c.interviewRoom }]);
 }
@@ -83,6 +86,7 @@ describe.each(CASES.map((c) => [c.id, c] as const))("case %s: data integrity", (
       for (const l of s.lies) {
         expect(l.topic).toMatch(TOPIC_RE);
         for (const set of l.crackWhen) for (const e of set) expect(c.evidence[e], `${s.id} lie ${l.topic} needs ${e}`).toBeDefined();
+        for (const e of l.contradictions) expect(c.evidence[e], `${s.id} lie ${l.topic} contradicted by ${e}`).toBeDefined();
       }
     }
     expect(c.suspects[c.truth.killer]).toBeDefined();
@@ -122,7 +126,8 @@ describe.each(CASES.map((c) => [c.id, c] as const))("case %s: data integrity", (
     expect(win.headline).toBe(c.truth.solvedHeadline);
     const weak = scoreAccusation(c.truth.killer, c.truth.method, c.truth.motive, [pick("method")], c);
     expect(weak.verdict).toBe("weak");
-    expect(weak.headline).toContain(c.authority);
+    expect(weak.headline.toLowerCase()).toContain(c.authority);
+    expect(weak.explanation).toEqual([]);
     const innocent = c.suspectOrder.find((x) => x !== c.truth.killer)!;
     expect(scoreAccusation(innocent, c.truth.method, c.truth.motive, [pick("method")], c).verdict).toBe("wrong");
   });

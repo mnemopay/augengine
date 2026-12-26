@@ -1,0 +1,168 @@
+{
+  "label": "before",
+  "query": "quality=high",
+  "at": "2026-12-05T02:31:40.825Z",
+  "canvas": {
+    "w": 1320,
+    "h": 2868,
+    "dpr": 3,
+    "renderer": {
+      "drawCalls": 146,
+      "instancedDraws": 3,
+      "instancedEntities": 386,
+      "entitiesDrawn": 529,
+      "triangles": 356641
+    },
+    "quality": null,
+    "tier": null
+  },
+  "drawing": {
+    "frames": 600,
+    "seconds": 46.15,
+    "bytesPerFrame": 516930,
+    "kbPerSecond": 6553,
+    "heapDrops": 112,
+    "frameMedianMs": 83.2,
+    "frameP95Ms": 116.8,
+    "longFrames": 594,
+    "drawn": null,
+    "skipped": null,
+    "heapStartMB": 36.2,
+    "heapEndMB": 39.11,
+    "minorGcs": 82,
+    "majorGcs": 39,
+    "gcMs": 268.1,
+    "maxGcPauseMs": 6.58,
+    "framesPerMinorGc": 7.3,
+    "secondsPerMinorGc": 0.56
+  },
+  "drawingSample": {
+    "frames": 300,
+    "sampledKbPerFrame": 653.1,
+    "top": [
+      {
+        "fn": "getPipelineFor renderer.js:1575",
+        "kbPerFrame": 289.6
+      },
+      {
+        "fn": "render renderer.js:2045",
+        "kbPerFrame": 173.4
+      },
+      {
+        "fn": "(anonymous) main.ts:426",
+        "kbPerFrame": 40.1
+      },
+      {
+        "fn": "planInstanceGroups instanced-draws.js:10",
+        "kbPerFrame": 35
+      },
+      {
+        "fn": "subarray :0 <- render renderer.js:2045",
+        "kbPerFrame": 31
+      },
+      {
+        "fn": "(anonymous) renderer.js:2540",
+        "kbPerFrame": 22.6
+      },
+      {
+        "fn": "paramsOfMaterial renderer.js:3256",
+        "kbPerFrame": 14.2
+      },
+      {
+        "fn": "sort :0 <- perfStats main.ts:425",
+        "kbPerFrame": 13.1
+      },
+      {
+        "fn": "collectSceneLights lights.js:55",
+        "kbPerFrame": 12.6
+      },
+      {
+        "fn": "push :0 <- render renderer.js:2045",
+        "kbPerFrame": 7.3
+      },
+      {
+        "fn": "perfStats main.ts:425",
+        "kbPerFrame": 4.9
+      },
+      {
+        "fn": "random :0 <- noiseBuffer audio.ts:43",
+        "kbPerFrame": 1.6
+      },
+      {
+        "fn": "packFrameLights lights.js:167",
+        "kbPerFrame": 1.3
+      },
+      {
+        "fn": "subarray :0 <- collectSceneLights lights.js:55",
+        "kbPerFrame": 0.8
+      },
+      {
+        "fn": "(anonymous) lights.js:110",
+        "kbPerFrame": 0.6
+      },
+      {
+        "fn": "resolve temporal.js:577",
+        "kbPerFrame": 0.6
+      },
+      {
+        "fn": "(anonymous) post-processing.js:779",
+        "kbPerFrame": 0.6
+      },
+      {
+        "fn": "normalize lights.js:29",
+        "kbPerFrame": 0.5
+      },
+      {
+        "fn": "next :0 <- collectSceneLights lights.js:55",
+        "kbPerFrame": 0.4
+      },
+      {
+        "fn": "fitDirectionalShadow lights.js:261",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "fit renderer.js:2275",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "perfLine main.ts:430",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "lightDirection lights.js:37",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "runBloom post-processing.js:747",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "lookUniforms post-processing.js:705",
+        "kbPerFrame": 0.1
+      }
+    ]
+  },
+  "errors": [],
+  "idle": {
+    "frames": 300,
+    "seconds": 31.26,
+    "bytesPerFrame": 429251,
+    "kbPerSecond": 4009,
+    "heapDrops": 100,
+    "frameMedianMs": 116.2,
+    "frameP95Ms": 133.9,
+    "longFrames": 296,
+    "drawn": null,
+    "skipped": null,
+    "heapStartMB": 36.26,
+    "heapEndMB": 36.44,
+    "minorGcs": 71,
+    "majorGcs": 39,
+    "gcMs": 394.8,
+    "maxGcPauseMs": 9.51,
+    "framesPerMinorGc": 4.2,
+    "secondsPerMinorGc": 0.44
+  },
+  "idleErrors": [],
+  "shotErrors": []
+}

@@ -7,7 +7,7 @@ import {
   setGameComponent,
   type VehicleComponent,
 } from "./components.js";
-import { VehicleSystem } from "./vehicle-system.js";
+import { VehicleSystem, lateralGripFraction } from "./vehicle-system.js";
 import { buildSystemContext } from "./system.js";
 import { v3Length } from "../../scene/math.js";
 
@@ -108,20 +108,27 @@ describe("VehicleSystem", () => {
   });
 
   it("drifts with reduced grip when handbrake is engaged", () => {
-    const scene = makeScene();
     const system = new VehicleSystem();
     const ctx = buildSystemContext(0, [0, 0, 0], 1);
-    
-    const car = scene.get("car" as EntityId)!;
-    const vehicle = getGameComponent<VehicleComponent>(car, GameTag.Vehicle)!;
-    vehicle.velocity = [5, 0, -5]; // sliding diagonally
-    vehicle.handbrake = true;
 
-    // Tick the update
-    system.update(scene, 0.1, ctx);
-    
-    // Slide should persist longer because grip is reduced, so lateral velocity (X) is still high
-    expect(Math.abs(vehicle.velocity[0])).toBeGreaterThan(4);
+    const slideAfter = (handbrake: boolean): number => {
+      const scene = makeScene();
+      const car = scene.get("car" as EntityId)!;
+      const vehicle = getGameComponent<VehicleComponent>(car, GameTag.Vehicle)!;
+      vehicle.velocity = [5, 0, -5]; // sliding diagonally
+      vehicle.handbrake = handbrake;
+      // 0.1 s = six 60 Hz frames of lateral grip (dt-independent since 2026-12).
+      system.update(scene, 0.1, ctx);
+      return Math.abs(vehicle.velocity[0]);
+    };
+
+    // Slide should persist longer because grip is reduced: at grip 0.8 the
+    // lateral velocity is essentially gone after 0.1 s, at 0.16 most remains.
+    const gripped = slideAfter(false);
+    const drifting = slideAfter(true);
+    expect(gripped).toBeLessThan(0.05);
+    expect(drifting).toBeGreaterThan(1.5);
+    expect(drifting).toBeGreaterThan(gripped * 10);
   });
 
   it("adjusts handling, applies water drag and sets surfaceType/waterSpray when on water_glide", () => {
@@ -150,5 +157,47 @@ describe("VehicleSystem", () => {
     expect(vehicle.waterSpray).toBeLessThanOrEqual(1.0);
     // Since drag multiplier is 3x on water, velocity decay should be faster than standard drag.
     expect(vehicle.velocity[2]).toBeGreaterThan(-20);
+  });
+});
+
+describe("lateralGripFraction", () => {
+  it("equals the grip value at a 60 Hz frame", () => {
+    expect(lateralGripFraction(0.8, 1 / 60)).toBeCloseTo(0.8, 9);
+    expect(lateralGripFraction(0.3, 1 / 60)).toBeCloseTo(0.3, 9);
+  });
+
+  it("compounds across frame lengths so two 1/120 s frames remove what one 1/60 s frame does", () => {
+    const g = 0.8;
+    const half = lateralGripFraction(g, 1 / 120);
+    const twoHalves = 1 - (1 - half) * (1 - half);
+    expect(twoHalves).toBeCloseTo(lateralGripFraction(g, 1 / 60), 9);
+  });
+
+  it("never reverses the slide for grip >= 1 and removes nothing at grip 0", () => {
+    expect(lateralGripFraction(1.1, 1 / 60)).toBeLessThanOrEqual(1);
+    expect(lateralGripFraction(1.1, 1 / 60)).toBeGreaterThan(0.99);
+    expect(lateralGripFraction(0, 1 / 30)).toBe(0);
+  });
+
+  it("leaves the same lateral velocity after one 1/30 s step as after two 1/60 s steps", () => {
+    const run = (dts: number[]) => {
+      const scene = makeScene();
+      const system = new VehicleSystem();
+      const ctx = buildSystemContext(0, [0, 0, 0], 1);
+      const car = scene.get("car" as EntityId)!;
+      const vehicle = getGameComponent<VehicleComponent>(car, GameTag.Vehicle)!;
+      vehicle.tireGrip = 0.5;
+      vehicle.velocity = [6, 0, -6];
+      // Settle the suspension so both runs start grounded identically.
+      system.update(scene, 1 / 60, ctx);
+      vehicle.velocity = [6, 0, -6];
+      for (const dt of dts) system.update(scene, dt, ctx);
+      return vehicle.velocity[0];
+    };
+    const one = run([1 / 30]);
+    const two = run([1 / 60, 1 / 60]);
+    // Lateral slide decays by the same per-second amount; gravity/suspension
+    // differences between the step patterns are vertical, so X should agree.
+    expect(Math.abs(one - two)).toBeLessThan(0.05 * 6);
   });
 });

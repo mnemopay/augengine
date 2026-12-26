@@ -1,0 +1,123 @@
+intro | Midnight, Wrenfield Observatory. Professor Aurel Vance was found dead at his telescope at ten past midnight. The doctor says his heart stopped around 23:40. Four people were in the house. The local magistrate gives you one night and three accusations. Search the rooms, question the household, and name the killer, the method and the motive.
+start | The magistrate: You have the night. Start wherever you like.
+hint | A thought: The household can only tell you so much. The rooms have more to say, and so does a closer look at what you find.
+move dome | Observatory Dome: Cold air, the great brass telescope, and the chair where Vance was found.
+examine obj-dome.flask | Tea flask: A steel tea flask beside the telescope. A bitter, green-tinged residue clings to the bottom. [New in your notebook: Tea flask.]
+  look ✓ The residue: A bitter, green-tinged film clings to the bottom of the flask. [Noted. New for the board: the tea flask.]
+  look ✓ Engraved lid: The lid is engraved 'A.V.': the Professor's own flask. [Noted.]
+examine obj-dome.log | Observation log: Vance's log. The last entry, 23:05: 'Tea bitter tonight. Heart racing — must be the cold.' [New in your notebook: Observation log.]
+  look ✓ Last entry, 23:05: 'Tea bitter tonight. Heart racing — must be the cold.' [Noted. New for the board: the cold night air.]
+examine obj-dome.desk | Crumpled letter: A letter signed T. Lisk: 'You stole my comet. I will see you answer for it.' [New in your notebook: Angry letter.]
+  look ✓ First line: 'You stole my comet.' [Noted. New for the board: the stolen comet.]
+  look ✓ Signature: Signed 'T. Lisk'. [Noted.]
+examine obj-dome.telescope | Telescope: Pointed at the eastern sky through the open shutter; the dome is bitterly cold. Nothing disturbed, no sign of a struggle. [Tap what catches your eye to look closer.]
+  look ✓ Open shutter: The shutter stands open to the eastern sky; the dome is bitterly cold. [Noted. New for the board: the open shutter.]
+move library | Library: Star charts, a dying fire, and Vance's writing desk.
+examine obj-library.drawer | Desk drawer: A draft of a new will, to be signed tomorrow. It leaves the observatory and estate to Mara Quell. Desmond Pike's share is struck out. [New in your notebook: Draft new will.]
+  look ✓ Date to sign: The new will is to be signed tomorrow. [Noted. New for the board: the new will.]
+  look ✓ Struck-out line: Desmond Pike's share is struck out; the estate goes to Mara Quell. [Noted.]
+examine obj-library.coat | Coat on the chair: Desmond's coat. In the pocket, IOU notes for forty thousand pounds, due on the first of the month, signed D. Pike. [New in your notebook: IOU notes.]
+  look ✓ Papers in the pocket: IOU notes: forty thousand pounds, due on the first of the month, signed D. Pike. [Noted. New for the board: the forty thousand pounds owed.]
+examine obj-library.fire | Fireplace: Burned down to embers. Nobody has fed it for hours. [Tap what catches your eye to look closer.]
+  look ✓ Embers: Nobody has fed the library fire for hours. [Noted.]
+move kitchen | Kitchen: Copper pans, the kettle still warm, and Ines's herb cabinet.
+examine obj-kitchen.cabinet | Herb cabinet: Unlocked. Three bottles: valerian drops, full; camomile, half full; and one labelled 'foxglove tincture', nearly empty, with fresh drips down its side. [New in your notebook: Herb cabinet.]
+  look ✓ 'Foxglove tincture': Nearly empty, with fresh drips down its side. [Noted. New for the board: foxglove tincture.]
+  look ✓ Valerian drops: Full to the neck. [Noted. New for the board: valerian drops.]
+  look ✓ The lock: Unlocked; no key in it. [Noted.]
+examine obj-kitchen.note | Note on the counter: In Ines's hand: 'Tea for the Professor, 21:40. Mara to take up.' [New in your notebook: Tea note.]
+  look ✓ The note: 'Tea for the Professor, 21:40. Mara to take up.' [Noted.]
+examine obj-kitchen.kettle | Kettle: Still faintly warm. Two cups' worth of water gone. [Tap what catches your eye to look closer.]
+  look ✓ Water level: Two cups' worth gone; the kettle is still faintly warm. [Noted. New for the board: the kitchen kettle.]
+move conservatory | Conservatory: Glass walls onto the dark garden, orchids, and wet planters.
+examine obj-conservatory.planter | Planter by the door: Pushed into the soil: a single gentleman's kid glove, unmarked, stained green and smelling bitter. [New in your notebook: Stained glove.]
+  look ✓ Green stain: Stained green across the fingers; it smells bitter. [Noted.]
+  look ✓ The glove: A gentleman's kid glove, unmarked. Only the one. [Noted.]
+examine obj-conservatory.orchids | Orchids: Vance's prize orchids. Through the glass you can see the whole garden path. [Tap what catches your eye to look closer.]
+  look ✓ Through the glass: From the orchids you can see the whole garden path. [Noted.]
+move parlour | Parlour: The household waits here under the magistrate's eye. Question them here.
+greet mara | Mara Quell: I found him, detective. I keep seeing his face. Ask me anything — I want this over.
+ask mara chip-alibi | Mara Quell: At ten I took his tea up to the dome from the kitchen counter, then I worked on star plates in the library annexe until I went up at ten past midnight and found him.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-time | Mara Quell: I carried the flask up at ten exactly. At half past ten I heard shouting and saw Professor Lisk storm out of the dome. At ten past midnight I found him.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-victim | Mara Quell: He was brilliant and he could be cruel. He took credit like other men take breath. But he kept me on when nobody else would.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-motive | Mara Quell: Everyone had a quarrel with him. Professor Lisk most loudly.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-suspect:desmond | Mara Quell: Desmond only comes when he needs money. He said he'd be in the library all night.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-suspect:ines | Mara Quell: Ines was in the garden — I saw her lantern through the conservatory glass at about ten to ten.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-suspect:teodor | Mara Quell: Professor Lisk shouted at him in the dome. I saw him storm out at half past ten.
+  banner: New testimony in your notebook: Mara carried the tea
+ask mara chip-room:kitchen | Mara Quell: The flask was on the counter with Ines's note when I collected it at ten. Nobody was in the kitchen then.
+  banner: New testimony in your notebook: Teodor's argument
+ask mara chip-room:dome | Mara Quell: He was slumped in the observing chair. The tea flask was by his hand.
+  banner: New testimony in your notebook: Teodor's argument
+ask mara chip-room:library | Mara Quell: I was in the annexe with the star plates, with the door shut. I wasn't watching the library itself.
+  banner: New testimony in your notebook: Teodor's argument
+ask mara chip-room:conservatory | Mara Quell: Ines was out in the garden; I could see her lantern through the glass.
+  banner: New testimony in your notebook: Teodor's argument
+greet desmond | Desmond Pike: Detective. Terrible business. Do sit — the magistrate seems to think we're all murderers.
+ask desmond chip-alibi | Desmond Pike: I was in the library all evening. I never set foot in the kitchen.
+  banner: New testimony in your notebook: Teodor's argument
+ask desmond chip-time | Desmond Pike: Time? The evening dragged. I read in the library. I heard Lisk bellowing at some point.
+  banner: New testimony in your notebook: Teodor's argument
+ask desmond chip-victim | Desmond Pike: Uncle Aurel loved the sky more than anyone on the ground. Me included. Still, he was family.
+  banner: New testimony in your notebook: Ines in the garden
+ask desmond chip-motive | Desmond Pike: Why would anyone kill a man who spent his nights looking at stars? Ask Lisk. Ask the girl who gets the house.
+  banner: New testimony in your notebook: Ines in the garden
+ask desmond chip-suspect:mara | Desmond Pike: Mara carried up the tea, didn't she? Devoted little Mara. Ask her about the will.
+  banner: New testimony in your notebook: Ines in the garden
+ask desmond chip-suspect:ines | Desmond Pike: Ines and her potions. Half that kitchen could stop a heart.
+  banner: New testimony in your notebook: Ines in the garden
+ask desmond chip-suspect:teodor | Desmond Pike: Lisk was screaming about his precious comet. If I were you I'd start with him.
+  banner: New testimony in your notebook: Ines in the garden
+ask desmond chip-room:kitchen | Desmond Pike: I can't help you there.
+  banner: New testimony in your notebook: Ines in the garden
+ask desmond chip-room:dome | Desmond Pike: I never go up to the dome. Too cold, too many stars.
+ask desmond chip-room:library | Desmond Pike: I spent the evening by the library fire with a book.
+ask desmond chip-room:conservatory | Desmond Pike: I can't help you there.
+greet ines | Ines Calloway: Twenty years I kept this house. Ask what you need, love, but be quick — I've a kitchen to put right.
+ask ines chip-alibi | Ines Calloway: I made his tea at twenty to ten, left it on the counter with a note for Mara, and went out to cover the seedlings. I was in the garden till past ten.
+ask ines chip-time | Ines Calloway: Tea made at twenty to ten. Garden till about ten past. Then bed.
+ask ines chip-victim | Ines Calloway: Difficult man. Never once said thank you for a meal. But he didn't deserve this.
+ask ines chip-motive | Ines Calloway: Money, usually. That's what it is in big houses. Money and pride.
+ask ines chip-suspect:mara | Ines Calloway: Mara's a good girl. She took the tea up like I asked.
+ask ines chip-suspect:desmond | Ines Calloway: Mr Desmond only visits when he's skint. He was hanging about the house all evening.
+ask ines chip-suspect:teodor | Ines Calloway: The old professor shouted the house down. Didn't seem the poisoning sort, mind. More the shouting sort.
+ask ines chip-room:kitchen | Ines Calloway: My kitchen. I was out of it from twenty to ten. Anyone could have walked in.
+ask ines chip-room:dome | Ines Calloway: Can't help you with that, love.
+ask ines chip-room:library | Ines Calloway: Can't help you with that, love.
+ask ines chip-room:conservatory | Ines Calloway: I came back through the conservatory a bit after ten. Didn't see anyone.
+greet teodor | Teodor Lisk: I am a scientist, not a suspect. But I will indulge the magistrate.
+ask teodor chip-alibi | Teodor Lisk: I went to see Aurel in the dome at a quarter past ten and left at half past. Before that I walked the corridor to the library — and I saw young Pike come out of the kitchen, wiping his hands.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-time | Teodor Lisk: Five to ten I saw Pike by the kitchen. Quarter past ten I went up to the dome. Half past I left. He was alive and well and insufferable.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-victim | Teodor Lisk: Aurel was a gifted observer and a thief. Both things are true.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-motive | Teodor Lisk: Look for the man who gains from a death, not the man who lost a comet.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-suspect:mara | Teodor Lisk: The assistant did the real work. Aurel took the credit. Now there's a motive, if you want one.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-suspect:desmond | Teodor Lisk: Pike? I saw him come out of the kitchen at five to ten, wiping his hands on a handkerchief. He looked startled to see me.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-suspect:ines | Teodor Lisk: The housekeeper was outside with a lantern. I saw it bobbing in the garden.
+  banner: New testimony in your notebook: Teodor saw Desmond
+ask teodor chip-room:kitchen | Teodor Lisk: I passed the kitchen at five to ten. Pike came out of it, wiping his hands.
+ask teodor chip-room:dome | Teodor Lisk: We discussed the weather. Clear skies. Nothing more.
+ask teodor chip-room:library | Teodor Lisk: That is outside my field of observation.
+ask teodor chip-room:conservatory | Teodor Lisk: That is outside my field of observation.
+object desmond alibi with C_GLOVE | Desmond Pike: I was in the library all evening. I never set foot in the kitchen.
+  banner: It lands, but Desmond holds to the story. Something else you found must back it up.
+object desmond alibi with T_TEODOR_SAW_DESMOND | Desmond Pike: ...All right. I went down for the brandy, just before ten. That proves nothing. It's mine, the glove. I don't know how it got like that.
+  banner: Desmond's story breaks. Lies broken: 2 of 7.
+show mara C_WILL | Mara Quell: ...Yes. He told me last week. I didn't say so because I knew how it would look.
+show ines C_CABINET | Ines Calloway: ...It was unlocked. I leave it open when I'm cooking. Someone used my tincture.
+show teodor C_LETTER | Teodor Lisk: ...Very well. We argued. Bitterly. But I left him alive. I wrote it. I meant every word — about his reputation, not his life.
+show desmond C_IOU | Desmond Pike: You went through my coat. ...Yes, I owe money. Plenty of people do.
+board | Desmond Pike killed Professor Vance. / It was foxglove tincture, and it reached him through the tea flask. / It had to be tonight, because of the new will.
+verdict | Case closed. Desmond Pike poisoned Professor Vance's tea to keep the inheritance.
+verdict body | WHAT REALLY HAPPENED / Desmond Pike owed forty thousand pounds by the first of the month. His uncle meant to sign a new will tomorrow, leaving Wrenfield to Mara and cutting Desmond out. / At 21:40 Ines left the professor's tea on the kitchen counter and went out to the garden, leaving her herb cabinet unlocked as she always did while cooking. / Just before ten, Desmond slipped into the kitchen, emptied most of the foxglove tincture into the flask, and wiped his gloved hands. Teodor Lisk saw him come out. / He hid the stained glove in a conservatory planter. At ten, Mara unknowingly carried the poisoned flask up to the dome. / Teodor argued with Vance at a quarter past ten and left him alive. At five past eleven Vance wrote that his tea was bitter and his heart racing. By 23:40 he was dead. / Clues 8/8 · lies broken 7/7 · hints 1 · accusations 1/3 / The household will remember this. Cases solved: 1 · failed: 0.

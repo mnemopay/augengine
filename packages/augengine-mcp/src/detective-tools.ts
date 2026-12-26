@@ -46,7 +46,7 @@ export const DETECTIVE_TOOLS = [
   {
     name: "detective_act",
     description:
-      "Take one game action through the rule engine. action is one of: {type:'move', room}, {type:'examine', objectId}, {type:'ask', suspect, text}, {type:'present', suspect, evidence}, {type:'accuse', suspect, method, motive, evidence:[...]}. Suspects are mara|desmond|ines|teodor; questioning happens in the parlour. Rooms: parlour|dome|library|kitchen|conservatory. Methods: poison_tea|struck|fall|smothered. Motives: inheritance|stolen_research|credit|grudge. One accusation ends the case.",
+      "Take one game action through the rule engine. action is one of: {type:'move', room}, {type:'examine', objectId}, {type:'ask', suspect, text}, {type:'present', suspect, evidence}, {type:'accuse', suspect, method, motive, evidence:[...]}. Suspects are mara|desmond|ines|teodor; questioning happens in the parlour. Rooms: parlour|dome|library|kitchen|conservatory. Methods: poison_tea|struck|fall|smothered. Motives: inheritance|stolen_research|credit|grudge. Also {type:'solve', answers:{who,means,vehicle,motive}} (the deduction board, words earned from findings), {type:'hint', at:<ms>} and {type:'reveal'} (give up after an accusation). Up to three accusations; a wrong one reports only how many of who/how/why are right and the case stays open.",
     inputSchema: {
       ...obj,
       properties: { sessionId: { type: "string" }, action: { type: "object" } },

@@ -33,6 +33,10 @@ export class AudioSystem implements GameSystem {
       };
       window.addEventListener("click", resume, { once: true });
       window.addEventListener("keydown", resume, { once: true });
+      // iOS Safari never synthesises a click for a held touch (steer zones), so
+      // the first touch/pointer gesture also counts as the unlock.
+      window.addEventListener("pointerdown", resume, { once: true });
+      window.addEventListener("touchstart", resume, { once: true, passive: true });
     }
   }
 

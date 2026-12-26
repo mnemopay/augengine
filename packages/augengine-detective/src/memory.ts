@@ -130,9 +130,20 @@ export function recordAccusation(mem: PlayerMemory, result: AccusationResult): P
   const s = suspectMem(m, result.suspect);
   s.accusedThem += 1;
   s.lastAccusedVerdict = result.verdict;
+  // An accusation that leaves the case open is remembered by the suspect, but
+  // only a closing one counts as a solved or failed case (older results have no
+  // `final` and always closed the case).
   if (result.verdict === "solved") m.cases.solved += 1;
-  else m.cases.failed += 1;
-  if (m.best === null || RANK[result.verdict] > RANK[m.best]) m.best = result.verdict;
+  else if (result.final !== false) m.cases.failed += 1;
+  if ((result.verdict === "solved" || result.final !== false) && (m.best === null || RANK[result.verdict] > RANK[m.best])) m.best = result.verdict;
+  return m;
+}
+
+/** The player gave up on an open case and asked to see the solution: a failed case. */
+export function recordGaveUp(mem: PlayerMemory): PlayerMemory {
+  const m = structuredClone(mem);
+  m.cases.failed += 1;
+  if (m.best === null) m.best = "wrong";
   return m;
 }
 

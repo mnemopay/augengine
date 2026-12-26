@@ -64,13 +64,17 @@ export function packDrawRecord(
   out: Float32Array,
   i: number,
   model: Mat4 | Float32Array,
-  color: readonly number[],
-  params: readonly number[],
-  emissive: readonly number[],
+  color: ArrayLike<number>,
+  params: ArrayLike<number>,
+  emissive: ArrayLike<number>,
+  /** emissive.a: the packed rim colour (rimTintOf) of an untextured draw; 0 = none. */
+  emissiveA = 0,
+  /** color.a: 1, or the signboard paint strength on paint draws (phase 5). */
+  colorA = 1,
 ): void {
   const o = i * DRAW_RECORD_FLOATS;
   out.set(model as ArrayLike<number>, o);
-  out[o + 16] = color[0]!; out[o + 17] = color[1]!; out[o + 18] = color[2]!; out[o + 19] = 1;
+  out[o + 16] = color[0]!; out[o + 17] = color[1]!; out[o + 18] = color[2]!; out[o + 19] = colorA;
   out[o + 20] = params[0]!; out[o + 21] = params[1]!; out[o + 22] = params[2]!; out[o + 23] = params[3]!;
-  out[o + 24] = emissive[0]!; out[o + 25] = emissive[1]!; out[o + 26] = emissive[2]!; out[o + 27] = 0;
+  out[o + 24] = emissive[0]!; out[o + 25] = emissive[1]!; out[o + 26] = emissive[2]!; out[o + 27] = emissiveA;
 }

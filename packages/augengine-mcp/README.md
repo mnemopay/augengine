@@ -93,6 +93,42 @@ implemented against the scene graph and bus:
 
 Gameplay code that wants a stricter grammar builds its own dispatcher instead.
 
+### Guard rails: the scene decides, not the agent
+
+`augengine_dispatch_action` takes **only** `verb`, `actor`, `target?` and
+`params?`. The server fills in the rest from the scene's grammar
+(`src/grammar.ts` `VERB_GRAMMAR`):
+
+- **Checks are the host's.** Which preconditions run for a verb, and which
+  effects it applies, are fixed per verb (`say` → `actor_exists` /
+  `emit_dialogue`; `look` → `actor_exists`, `target_exists`,
+  `target_in_range` / none; and so on). A request that includes
+  `preconditions`, `effects` or `source` is rejected as invalid params rather
+  than silently corrected, so the calling model learns the contract.
+  `set_visible` is reachable from no verb.
+- **Characters are the scene's.** `actor` must be an entity the scene marks
+  with an `agent` component, and `verb` must be in that agent's
+  `permittedVerbs`. Cameras, lights, props and un-flagged NPCs cannot be
+  driven; a base verb the scene did not grant a character is refused for it.
+  `augengine_describe_scene.agents` lists who an agent may act as, and
+  `.grammar` what each verb runs under.
+- **Source is stamped by the server** as `{ kind: "ai_agent", entity: actor }`
+  on every dispatched action, so the observation bus records who really acted.
+- **Personas follow the same line.** `augengine_attach_persona` only works on
+  agent-driven entities, and cannot change a `memoryId` the scene already set
+  (that key is the character's identity).
+
+### Godot export stays in its folder
+
+`augengine_export_godot` writes under the server's export root
+(`--export-root`, default: the process cwd) and nowhere else. `outputDir` is
+resolved strictly inside that root: absolute paths, drive letters, UNC paths
+and any `..` segment are refused, and so is a path that reaches outside through
+a symlink or junction, or an export file that is itself a symlink. Model file
+names come from entity names, so they are held to the same rule inside the
+project folder; project-path model urls are read only from inside the asset
+root. Nothing is written when a request is refused.
+
 ## Transport
 
 Newline-delimited JSON-RPC 2.0 over stdio, implementing `initialize`,
@@ -114,9 +150,9 @@ server-initiated event channel, so `subscribe_observation` opens a bounded queue
 npm test --workspace=@mnemopay/augengine-mcp
 ```
 
-34 specs covering the handshake, tool routing, dotted-name aliases, synthesis
-determinism, prompt parsing, the action grammar, bus delivery, and the Godot
-writer.
+65 specs covering the handshake, tool routing, dotted-name aliases, synthesis
+determinism, prompt parsing, the action grammar and its guard rails, bus
+delivery, the Godot writer and its export sandbox, and the detective tools.
 
 ## Known gaps
 

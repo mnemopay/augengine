@@ -26,6 +26,7 @@
 import type { Mat4, Vec3 } from "../../../scene/types.js";
 import { Tag } from "../../../scene/types.js";
 import type { Scene } from "../../../scene/scene.js";
+import { worldMatrixView } from "../../../scene/transform.js";
 
 export const MAX_EXTRA_DIRECTIONAL = 3;
 export const MAX_LOCAL_LIGHTS = 8;
@@ -141,6 +142,138 @@ export function collectSceneLights(scene: Scene, fallbackDir: Vec3, cameraPos: V
     ambient,
     keyFromScene: keyIdx >= 0,
   };
+}
+
+// ─── Allocation-free collection (the live renderer's per-frame path) ───
+
+type MutVec3 = [number, number, number];
+type PooledLocal = { position: MutVec3; range: number; radiance: MutVec3; spotDir: MutVec3 | undefined; cosInner: number | undefined; cosOuter: number | undefined; d2: number; spotStore: MutVec3 };
+
+/** Reusable storage for collectSceneLightsInto. One per renderer. */
+export interface FrameLightsScratch {
+  /** The result; its arrays and entries are owned by the scratch and rewritten every call. */
+  readonly lights: FrameLights;
+  readonly dirs: Array<{ dir: MutVec3; radiance: MutVec3 }>;
+  readonly dirIntensity: number[];
+  readonly locals: PooledLocal[];
+  readonly extra: DirectionalLightData[];
+  readonly local: LocalLightData[];
+  readonly fallback: { dir: MutVec3; radiance: MutVec3 };
+  readonly ambient: MutVec3;
+}
+
+export function createFrameLightsScratch(): FrameLightsScratch {
+  const extra: DirectionalLightData[] = [];
+  const local: LocalLightData[] = [];
+  const fallback = { dir: [0, -1, 0] as MutVec3, radiance: [1, 1, 1] as MutVec3 };
+  return {
+    lights: { key: fallback, extraDirectional: extra, local, ambient: null, keyFromScene: false },
+    dirs: [],
+    dirIntensity: [],
+    locals: [],
+    extra,
+    local,
+    fallback,
+    ambient: [0, 0, 0],
+  };
+}
+
+/** normalize() into `out` (same arithmetic, same [0, -1, 0] fallback). */
+function normalizeInto(out: MutVec3, x: number, y: number, z: number): void {
+  const l = Math.hypot(x, y, z);
+  if (l > 1e-8) { out[0] = x / l; out[1] = y / l; out[2] = z / l; } else { out[0] = 0; out[1] = -1; out[2] = 0; }
+}
+
+/** lightDirection() into `out`. */
+function lightDirectionInto(out: MutVec3, world: ArrayLike<number>, q: ArrayLike<number> | undefined): void {
+  const identity = !q || (Math.abs(q[0]!) < 1e-6 && Math.abs(q[1]!) < 1e-6 && Math.abs(q[2]!) < 1e-6);
+  if (!identity) { normalizeInto(out, -world[8]!, -world[9]!, -world[10]!); return; }
+  const px = world[12]!, py = world[13]!, pz = world[14]!;
+  if (Math.hypot(px, py, pz) < 1e-6) { out[0] = 0; out[1] = -1; out[2] = 0; return; }
+  normalizeInto(out, -px, -py, -pz);
+}
+
+/**
+ * Same result as collectSceneLights, written into reusable storage: the
+ * renderer calls this every frame, and scenes with many lamps produced a few
+ * kilobytes of small arrays per frame through the allocating version. The
+ * returned FrameLights (and everything in it) is overwritten by the next call.
+ */
+export function collectSceneLightsInto(scene: Scene, fallbackDir: Vec3, cameraPos: Vec3, sc: FrameLightsScratch): FrameLights {
+  const wt = scene.worldTransforms();
+  let nd = 0, nl = 0, hasAmbient = false;
+  const amb = sc.ambient;
+  for (const e of scene.entities.values()) {
+    const light = e.components[Tag.Light];
+    if (!light) continue;
+    const idx = wt.indexById.get(e.id);
+    if (idx === undefined) continue;
+    const world = worldMatrixView(wt, idx);
+    const intensity = Number.isFinite(light.intensity) ? Math.max(0, light.intensity) : 0;
+    const r0 = light.color[0] * intensity, r1 = light.color[1] * intensity, r2 = light.color[2] * intensity;
+    const rotation = e.components[Tag.Transform]?.rotation;
+    if (light.kind === "ambient") {
+      if (hasAmbient) { amb[0] = amb[0] + r0; amb[1] = amb[1] + r1; amb[2] = amb[2] + r2; } else { amb[0] = r0; amb[1] = r1; amb[2] = r2; hasAmbient = true; }
+    } else if (light.kind === "directional") {
+      let d = sc.dirs[nd];
+      if (!d) { d = { dir: [0, 0, 0], radiance: [0, 0, 0] }; sc.dirs[nd] = d; }
+      lightDirectionInto(d.dir, world, rotation);
+      d.radiance[0] = r0; d.radiance[1] = r1; d.radiance[2] = r2;
+      sc.dirIntensity[nd] = intensity * Math.max(light.color[0], light.color[1], light.color[2]);
+      nd++;
+    } else {
+      let l = sc.locals[nl];
+      if (!l) { l = { position: [0, 0, 0], range: 0, radiance: [0, 0, 0], spotDir: undefined, cosInner: undefined, cosOuter: undefined, d2: 0, spotStore: [0, 0, 0] }; sc.locals[nl] = l; }
+      l.position[0] = world[12]!; l.position[1] = world[13]!; l.position[2] = world[14]!;
+      l.d2 = (l.position[0] - cameraPos[0]) ** 2 + (l.position[1] - cameraPos[1]) ** 2 + (l.position[2] - cameraPos[2]) ** 2;
+      l.range = light.range && light.range > 0 ? light.range : DEFAULT_LOCAL_RANGE;
+      l.radiance[0] = r0; l.radiance[1] = r1; l.radiance[2] = r2;
+      if (light.kind === "spot") {
+        const outer = light.outerConeRad ?? Math.PI / 4;
+        const inner = Math.min(light.innerConeRad ?? outer * 0.8, outer);
+        lightDirectionInto(l.spotStore, world, rotation);
+        l.spotDir = l.spotStore;
+        l.cosInner = Math.cos(inner);
+        l.cosOuter = Math.cos(outer);
+      } else {
+        l.spotDir = undefined; l.cosInner = undefined; l.cosOuter = undefined;
+      }
+      nl++;
+    }
+  }
+  // Brightest directional light is the key (the shadow caster).
+  let keyIdx = -1;
+  for (let i = 0; i < nd; i++) {
+    if (keyIdx < 0 || sc.dirIntensity[i]! > sc.dirIntensity[keyIdx]!) keyIdx = i;
+  }
+  const L = sc.lights as { key: DirectionalLightData; extraDirectional: DirectionalLightData[]; local: LocalLightData[]; ambient: Vec3 | null; keyFromScene: boolean };
+  if (keyIdx >= 0) {
+    L.key = sc.dirs[keyIdx]!;
+  } else {
+    normalizeInto(sc.fallback.dir, fallbackDir[0], fallbackDir[1], fallbackDir[2]);
+    sc.fallback.radiance[0] = 1; sc.fallback.radiance[1] = 1; sc.fallback.radiance[2] = 1;
+    L.key = sc.fallback;
+  }
+  let ne = 0;
+  for (let i = 0; i < nd && ne < MAX_EXTRA_DIRECTIONAL; i++) if (i !== keyIdx) sc.extra[ne++] = sc.dirs[i]!;
+  if (sc.extra.length !== ne) sc.extra.length = ne;
+  // Nearest local lights first (stable, like Array.prototype.sort).
+  const ls = sc.locals;
+  for (let i = 1; i < nl; i++) {
+    const x = ls[i]!;
+    let j = i - 1;
+    while (j >= 0 && ls[j]!.d2 > x.d2) { ls[j + 1] = ls[j]!; j--; }
+    ls[j + 1] = x;
+  }
+  const keep = Math.min(nl, MAX_LOCAL_LIGHTS);
+  for (let i = 0; i < keep; i++) sc.local[i] = ls[i] as unknown as LocalLightData;
+  if (sc.local.length !== keep) sc.local.length = keep;
+  // The caller may have swapped these out (natural light does); restore the owned ones.
+  L.extraDirectional = sc.extra;
+  L.local = sc.local;
+  L.ambient = hasAmbient ? amb : null;
+  L.keyFromScene = keyIdx >= 0;
+  return L;
 }
 
 // ─── Frame uniform packing ─────────────────────────────────────────────

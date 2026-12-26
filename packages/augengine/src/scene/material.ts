@@ -26,6 +26,8 @@ export interface UnlitMaterial {
   kind: "unlit";
   color: Vec3;
   opacity?: number;
+  /** Additive blend (opt-in, see MaterialRef in types.ts): added to what is behind, no depth write. */
+  blend?: "add" | "multiply";
   /** Optional texture URL — sampled, no lighting. */
   texture?: string;
   /** Self-illumination added on top of the flat color (HDR — values >1 bloom). */
@@ -43,6 +45,8 @@ export interface PBRMaterial {
   metallicRoughnessTexture?: string;
   normalTexture?: string;
   emissiveTexture?: string;
+  /** Texture coordinate repeat (u, v). Omitted or 0 = 1 (no tiling). Lets one 1k surface set tile a 10 m floor. */
+  uvScale?: [number, number];
 }
 
 export interface CelMaterial {

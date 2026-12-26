@@ -15,14 +15,19 @@ const ROOMS: Record<string, string[]> = {
 };
 
 async function start(page: Page): Promise<void> {
-  await page.goto("/?offline=1");
+  await page.goto("/?offline=1&notour");
   await page.getByTestId("start").click();
 }
 
 async function searchHouse(page: Page): Promise<void> {
   for (const [room, objs] of Object.entries(ROOMS)) {
     await page.getByTestId(`room-${room}`).click();
-    for (const o of objs) await page.getByTestId(`obj-${o}`).click();
+    for (const o of objs) {
+      // Examining opens the close-up card: look at every detail, then close it.
+      await page.getByTestId(`obj-${o}`).click();
+      for (const d of await page.locator("#clue-details .detail").all()) await d.click();
+      await page.getByTestId("clue-close").click();
+    }
   }
   await page.getByTestId("room-parlour").click();
 }
@@ -49,32 +54,34 @@ test("suspect portraits load and the mood follows the rules", async ({ page }) =
   expect(await page.locator("#portrait").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
 
   // A scripted lie shows the evasive face.
-  await page.getByTestId("ask-input").fill("Where were you this evening?");
-  await page.getByTestId("ask-send").click();
+  await page.getByTestId("chip-alibi").click();
   await expect(page.getByTestId("ask-send")).toBeEnabled();
   expect(await mood(page)).toBe("evasive");
 
   // Shown his IOUs, the lie cracks: the cracked face.
-  await page.getByTestId("present-select").selectOption("C_IOU");
-  await page.getByTestId("present-send").click();
+  await page.getByTestId("show-evidence").click();
+  await page.getByTestId("ev-chip-C_IOU").click();
   await expect(page.getByTestId("ask-send")).toBeEnabled();
   await expect.poll(() => mood(page)).toBe("cracked");
   await page.waitForTimeout(600);
   await page.screenshot({ path: join(SHOTS, "faces-dialogue-desmond-cracked.png") });
 });
 
-test("clicking a clue in the 3D view examines it, and clicking a bust opens the suspect", async ({ page }) => {
+test("clicking a clue in the 3D view examines it, and clicking a portrait opens the suspect", async ({ page }) => {
   await start(page);
   await page.getByTestId("room-dome").click();
   const flask = await screenPoint(page, "obj.dome.flask");
   await page.mouse.move(flask.x, flask.y);
   await expect(page.getByTestId("hover-label")).toHaveText("Examine: Tea flask");
   await page.mouse.click(flask.x, flask.y);
+  // Picking in 3D opens the same close-up card as the button.
+  await expect(page.getByTestId("clue-card")).toBeVisible();
+  await page.getByTestId("clue-close").click();
   await expect(page.getByTestId("nb-C_FLASK")).toBeVisible();
 
   await page.getByTestId("room-parlour").click();
-  await page.waitForTimeout(1500); // busts stream in
-  await page.screenshot({ path: join(SHOTS, "faces-parlour-busts.png") });
+  await page.waitForTimeout(1500); // portraits decode and paint in
+  await page.screenshot({ path: join(SHOTS, "faces-parlour-portraits.png") });
   const ines = await screenPoint(page, "head.ines");
   await page.mouse.move(ines.x, ines.y);
   await expect(page.getByTestId("hover-label")).toHaveText("Question Ines Calloway");

@@ -129,14 +129,21 @@ describe("rules", () => {
     expect(weak.ok && weak.accusation?.verdict).toBe("weak");
     const wrong = act(s, { type: "accuse", suspect: "teodor", method: "poison_tea", motive: "stolen_research", evidence: ["C_LETTER", "C_FLASK"] });
     expect(wrong.ok && wrong.accusation?.verdict).toBe("wrong");
-    expect(wrong.ok && wrong.accusation?.explanation.length).toBeGreaterThan(2);
+    // A wrong accusation never spoils the solution, and the case stays open.
+    expect(wrong.ok && wrong.accusation?.explanation).toEqual([]);
+    expect(wrong.ok && wrong.accusation?.linksCorrect).toBe(1);
+    expect(wrong.ok && wrong.state.accusation).toBeNull();
   });
 
-  it("public view hides the truth until the accusation", () => {
+  it("public view hides the truth after a wrong accusation, and shows it once the player gives up", () => {
     const s = newGame();
     expect("truth" in publicView(s)).toBe(false);
     const done = act(examineAll(s), { type: "accuse", suspect: "mara", method: "poison_tea", motive: "credit", evidence: ["C_FLASK"] });
-    expect("truth" in publicView(done.state)).toBe(true);
+    expect("truth" in publicView(done.state)).toBe(false);
+    const gaveUp = act(done.state, { type: "reveal" });
+    expect(gaveUp.ok).toBe(true);
+    expect("truth" in publicView(gaveUp.state)).toBe(true);
+    expect(gaveUp.state.accusation?.explanation.length).toBeGreaterThan(2);
   });
 });
 
@@ -229,7 +236,7 @@ describe("memory", () => {
     m = recordPresent(m, "teodor", "C_LETTER");
     expect(rememberLine(m, "teodor")).toBeNull(); // same session
     m = startSession(m, "s2");
-    expect(rememberLine(m, "teodor")).toMatch(/teodor's angry letter/);
+    expect(rememberLine(m, "teodor")).toMatch(/angry letter/);
   });
   it("coerceMemory survives junk", () => {
     const m = coerceMemory("p", { sessions: "x", suspects: { mara: { shown: ["C_NOPE", "C_WILL"], topics: [1, "alibi"] } } });

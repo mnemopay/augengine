@@ -13,6 +13,8 @@
 import type { MaterialKind } from "../../../scene/material.js";
 import { MAX_EXTRA_DIRECTIONAL, MAX_LOCAL_LIGHTS, PCSS_ALONG_FILTER_TEXELS, PCSS_MIN_FILTER_TEXELS, RPDB_MAX_GRADIENT } from "./lights.js";
 import { PROBE_RING } from "./probe-ring.js";
+import { TOON_FULL_THRESHOLD, TOON_LIT_THRESHOLD, TOON_MID_LEVEL } from "./stylize.js";
+import { HERO_PREAMBLE_WGSL, HERO_UNIFORM_FLOATS, heroFragmentWgsl, heroVertexWgsl } from "./hero-shading.js";
 
 export interface PipelineKey {
   materialKind: MaterialKind["kind"];
@@ -58,6 +60,64 @@ export interface PipelineKey {
   alphaMask?: boolean;
   /** glTF doubleSided: no back-face culling; back faces use the flipped normal. */
   doubleSided?: boolean;
+  /**
+   * Toon (cel) variant of the PBR shader (stylize.ts, setStylize({ cel })):
+   * banded diffuse, hard shadow edges, flattened ambient, hard highlights.
+   * Code between `// @toon-begin/end` is compiled only into this variant and
+   * code between `// @!toon-begin/end` only into the others.
+   */
+  toon?: boolean;
+  /**
+   * Rim-light variant (material `rim` / `rimColor`): adds the back-lit Fresnel
+   * edge (RIM_WGSL). Only materials that ask for a rim use it, so every other
+   * pipeline compiles exactly as before.
+   */
+  rim?: boolean;
+  /**
+   * Signboard paint variant (phase 5, material `paint`): hand-painted bands instead of
+   * Cook-Torrance - three flat light steps whose edges wobble with a procedural brush-stroke noise,
+   * one flat highlight shape, a flattened ambient, the brush texture in the value. Code between
+   * `// @paint-begin/end` is compiled only into this variant (`// @!paint-begin/end` only into the
+   * others); every other pipeline compiles exactly as before.
+   */
+  paint?: boolean;
+  /**
+   * Ink variant of the "outline" kind (phase 5, material `ink`): an inverted hull pushed out in
+   * WORLD space by a width that grows with camera distance (about constant on screen, clamped) and
+   * wobbles per vertex like a brush line; normals, or a box's own faces for box-like props.
+   */
+  ink?: boolean;
+  /**
+   * Additive variant of the unlit kind (material `blend: "add"`): colour x vertex colour added to
+   * the target (blend one + one), depth-tested, no depth write, no culling, faded by the frame fog.
+   * Only materials that ask for it use it; every other pipeline compiles exactly as before.
+   */
+  additive?: boolean;
+  /**
+   * Character light variant (material `fill`, opt-in): a key light from beside the lens (camera-side,
+   * a little above and to one side), so a figure reads whatever the set's lights do - through the
+   * same light response as the rest of the material (banded under `paint`). Strength in params.w.
+   * On textured draws this variant also drops UV tiling (characters never tile) so emissive.a can
+   * carry the packed rim colour there too (RIM_TINT_WGSL): per-character rim colours on textured
+   * models. Every pipeline without it compiles exactly as before.
+   */
+  fill?: boolean;
+  /**
+   * Hero character variant (material `hero`, opt-in; hero-shading.ts): its own fragment stage for
+   * detailed textured characters - ORM occlusion / roughness / metalness, a skin model (wrapped
+   * per-channel diffuse, dual-lobe highlight), specular anti-aliasing, capsule self-shadowing and
+   * contact occlusion, hair-card alpha (alpha-to-coverage under 4x MSAA). Group 2 is its per-draw
+   * uniform, so it never combines with morph targets; PBR with a base-colour texture only. Every
+   * pipeline without it compiles exactly as before.
+   */
+  hero?: boolean;
+  /**
+   * Multiply variant of the unlit kind (material `blend: "multiply"`, opt-in): the target is
+   * multiplied by colour x vertex colour (1 = unchanged, 0 = black), faded back to 1 by the frame
+   * fog; depth-tested, no depth write, no culling, drawn after the opaque pass like additive draws.
+   * For soft contact shadows under characters (characters/contact-shadows.ts).
+   */
+  multiply?: boolean;
 }
 
 export interface CompiledPipeline {
@@ -72,6 +132,8 @@ export interface CompiledPipeline {
   morphBindGroupLayout?: GPUBindGroupLayout;
   /** Present only for PBR pipelines sampling an albedo/base-color texture. */
   pbrTextureBindGroupLayout?: GPUBindGroupLayout;
+  /** Present only for hero pipelines (`hero: true`): group(2) binding 0 = the hero uniform. */
+  heroBindGroupLayout?: GPUBindGroupLayout;
 }
 
 export class PipelineFactory {
@@ -166,9 +228,14 @@ export class PipelineFactory {
             ],
           })
         : null;
+    const heroLayout: GPUBindGroupLayout | null = key.hero
+      ? this.device.createBindGroupLayout({
+          entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform", minBindingSize: HERO_UNIFORM_FLOATS * 4 } }],
+        })
+      : null;
     const layoutGroups: GPUBindGroupLayout[] = [frameLayout, drawLayout];
-    if (morphLayout || pbrTextureLayout) {
-      layoutGroups.push(morphLayout ?? this.device.createBindGroupLayout({ entries: [] }));
+    if (morphLayout || pbrTextureLayout || heroLayout) {
+      layoutGroups.push(morphLayout ?? heroLayout ?? this.device.createBindGroupLayout({ entries: [] }));
     }
     if (pbrTextureLayout) layoutGroups.push(pbrTextureLayout);
 
@@ -209,18 +276,24 @@ export class PipelineFactory {
       fragment: {
         module,
         entryPoint: "fs_main",
-        targets: [{ format: this.format }],
+        targets: [key.additive
+          ? { format: this.format, blend: { color: { srcFactor: "one", dstFactor: "one", operation: "add" }, alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" } } }
+          : key.multiply
+            ? { format: this.format, blend: { color: { srcFactor: "dst", dstFactor: "zero", operation: "add" }, alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" } } }
+            : { format: this.format }],
       },
       primitive: {
         topology: "triangle-list",
-        cullMode: key.materialKind === "outline" ? "front" : key.doubleSided ? "none" : "back",
+        cullMode: key.additive || key.multiply ? "none" : key.materialKind === "outline" ? "front" : key.doubleSided ? "none" : "back",
       },
       depthStencil: {
-        depthWriteEnabled: true,
+        depthWriteEnabled: !key.additive && !key.multiply,
         depthCompare: "less",
         format: "depth24plus",
       },
-      multisample: { count: key.sampleCount },
+      multisample: key.hero && key.alphaMask && key.sampleCount === 4
+        ? { count: key.sampleCount, alphaToCoverageEnabled: true }
+        : { count: key.sampleCount },
     });
 
     const compiled: CompiledPipeline = {
@@ -231,6 +304,7 @@ export class PipelineFactory {
     };
     if (morphLayout) compiled.morphBindGroupLayout = morphLayout;
     if (pbrTextureLayout) compiled.pbrTextureBindGroupLayout = pbrTextureLayout;
+    if (heroLayout) compiled.heroBindGroupLayout = heroLayout;
     return compiled;
   }
 
@@ -241,7 +315,7 @@ export class PipelineFactory {
 
 /** Cache key for a pipeline variant. The renderer uses the same string. */
 export function pipelineKeyString(k: PipelineKey): string {
-  return `${k.materialKind}|${k.vertexStride}|${k.sampleCount}|static|${k.hasMorphTargets ? "morph" : "rigid"}|${k.hasVertexColors ? "color" : "nocolor"}|${k.hasPbrBaseColorTexture ? "basecolor" : "flat"}|${k.hasPbrMetallicRoughnessTexture ? "mr" : "nomr"}|${k.hasPbrNormalTexture ? "normal" : "nonormal"}${k.instanced ? "|instanced" : ""}${k.natural ? "|natural" : ""}${k.pcss ? "|pcss" : ""}${k.alphaMask ? "|mask" : ""}${k.doubleSided ? "|2side" : ""}`;
+  return `${k.materialKind}|${k.vertexStride}|${k.sampleCount}|static|${k.hasMorphTargets ? "morph" : "rigid"}|${k.hasVertexColors ? "color" : "nocolor"}|${k.hasPbrBaseColorTexture ? "basecolor" : "flat"}|${k.hasPbrMetallicRoughnessTexture ? "mr" : "nomr"}|${k.hasPbrNormalTexture ? "normal" : "nonormal"}${k.instanced ? "|instanced" : ""}${k.natural ? "|natural" : ""}${k.pcss ? "|pcss" : ""}${k.alphaMask ? "|mask" : ""}${k.doubleSided ? "|2side" : ""}${k.toon ? "|toon" : ""}${k.rim ? "|rim" : ""}${k.paint ? "|paint" : ""}${k.ink ? "|ink" : ""}${k.additive ? "|add" : ""}${k.fill ? "|fill" : ""}${k.hero ? "|hero" : ""}${k.multiply ? "|mul" : ""}`;
 }
 
 /** True when `buildWgsl` can produce an instanced variant for this key. */
@@ -250,7 +324,7 @@ export function canInstance(k: PipelineKey): boolean {
     k.vertexStride !== 16 &&
     // Vertex colours are a per-vertex stream shared by every instance (slot 1),
     // so they instance fine; their varying sits below the instanced ones (6-8).
-    !k.hasMorphTargets && !k.alphaMask && !k.doubleSided &&
+    !k.hasMorphTargets && !k.alphaMask && !k.doubleSided && !k.additive && !k.hero && !k.multiply &&
     !k.hasPbrBaseColorTexture && !k.hasPbrMetallicRoughnessTexture && !k.hasPbrNormalTexture;
 }
 
@@ -291,18 +365,25 @@ function instancedWgsl(src: string): string {
  * and override constants cannot remove code (a dead branch still costs
  * registers and compile size on Intel UHD), so feature code sits between
  * `// @<feature>-begin` and `// @<feature>-end` lines and is cut out here.
+ * `// @!<feature>-begin/end` marks the code a feature REPLACES: it is kept
+ * (markers removed) while the feature is off and cut out while it is on.
+ * Marker lines are removed whole, so a variant without a feature compiles
+ * exactly the source it compiled before the feature existed.
  */
-export function specializeWgsl(src: string, features: { natural: boolean; pcss: boolean }): string {
+export function specializeWgsl(src: string, features: { natural: boolean; pcss: boolean; toon?: boolean; paint?: boolean }): string {
   let out = src;
-  for (const [name, on] of [["natural", features.natural], ["pcss", features.pcss]] as const) {
-    const re = new RegExp(`^[ \\t]*// @${name}-begin\\n[\\s\\S]*?^[ \\t]*// @${name}-end\\n`, "gm");
-    out = on ? out.replace(new RegExp(`^[ \\t]*// @${name}-(begin|end)\\n`, "gm"), "") : out.replace(re, "");
+  const block = (name: string) => new RegExp(`^[ \\t]*// @${name}-begin\\n[\\s\\S]*?^[ \\t]*// @${name}-end\\n`, "gm");
+  const markers = (name: string) => new RegExp(`^[ \\t]*// @${name}-(begin|end)\\n`, "gm");
+  for (const [name, on] of [["natural", features.natural], ["pcss", features.pcss], ["toon", features.toon === true], ["paint", features.paint === true]] as const) {
+    out = on ? out.replace(markers(name), "") : out.replace(block(name), "");
+    const neg = `!${name}`;
+    out = on ? out.replace(block(neg), "") : out.replace(markers(neg), "");
   }
   return out;
 }
 
 export function buildWgsl(key: PipelineKey): string {
-  return specializeWgsl(buildWgslFull(key), { natural: key.natural === true, pcss: key.pcss === true });
+  return specializeWgsl(buildWgslFull(key), { natural: key.natural === true, pcss: key.pcss === true, toon: key.toon === true, paint: key.paint === true });
 }
 
 function buildWgslFull(key: PipelineKey): string {
@@ -318,6 +399,10 @@ function buildWgslFull(key: PipelineKey): string {
 
   switch (key.materialKind) {
     case "outline":
+      if (key.ink) {
+        if (morph) throw new Error("ink outlines do not support morph targets");
+        return FRAME_UNIFORM_BLOCK + INK_WGSL;
+      }
       return morphHead + FRAME_UNIFORM_BLOCK + (morph ? OUTLINE_MORPH_WGSL : OUTLINE_WGSL);
     case "splat":
       throw new Error("splat materials use the dedicated splat pipeline, not pipeline-factory");
@@ -326,6 +411,19 @@ function buildWgslFull(key: PipelineKey): string {
     case "cel":
     case "vrm-mtoon": {
       const vs = getVertexShader(key);
+      if (key.hero) {
+        if (key.materialKind !== "pbr" || !key.hasPbrBaseColorTexture) throw new Error("hero pipelines need a PBR base-colour texture");
+        if (morph) throw new Error("hero pipelines do not support morph targets (group 2 is the hero uniform)");
+        if (key.toon || key.paint || key.additive) throw new Error("hero pipelines replace the lighting: no toon / paint / additive");
+        let hfs = heroFragmentWgsl({
+          hasOrm: key.hasPbrMetallicRoughnessTexture === true,
+          hasNormal: key.hasPbrNormalTexture === true,
+          cutout: key.alphaMask === true,
+          a2c: key.alphaMask === true && key.sampleCount === 4,
+        });
+        if (key.doubleSided) hfs = doubleSidedFragment(hfs);
+        return textureHead + HERO_PREAMBLE_WGSL + FRAME_UNIFORM_BLOCK + heroVertexWgsl(vs) + hfs;
+      }
       if (key.alphaMask && !(key.materialKind === "pbr" && key.hasPbrBaseColorTexture)) {
         throw new Error("alphaMask pipelines need a PBR base-colour texture");
       }
@@ -336,8 +434,18 @@ function buildWgslFull(key: PipelineKey): string {
         key.hasPbrMetallicRoughnessTexture === true,
         key.hasPbrNormalTexture === true,
         key.alphaMask === true,
+        key.rim === true,
+        key.fill === true && !key.alphaMask,
       );
       if (key.doubleSided) fs = doubleSidedFragment(fs);
+      if (key.additive) {
+        if (key.materialKind !== "unlit") throw new Error("additive pipelines are unlit only");
+        fs = additiveUnlitFragment(key.hasVertexColors === true);
+      }
+      if (key.multiply) {
+        if (key.materialKind !== "unlit" || key.additive) throw new Error("multiply pipelines are unlit only (and not additive)");
+        fs = multiplyUnlitFragment(key.hasVertexColors === true);
+      }
       return morphHead + textureHead + FRAME_UNIFORM_BLOCK + vs + fs;
     }
   }
@@ -437,6 +545,35 @@ fn vs_main(in: VertexIn) -> VertexOut {
 }
 
 /**
+ * Additive unlit (material blend "add"): the glow is added to the target, so it must fade to
+ * nothing (not to the fog colour) with distance - multiplied by the fog's transmittance.
+ */
+function additiveUnlitFragment(hasColors: boolean): string {
+  return `
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+  let glow = (u_draw.color.rgb${hasColors ? " * in.color.rgb" : ""} + u_draw.emissive.rgb) * u_frame.exposure.a;
+  return vec4<f32>(glow * (1.0 - augengine_fog_factor(in.worldPos)), 0.0);
+}
+`;
+}
+
+/**
+ * Multiply unlit (material blend "multiply"): the target times colour x vertex colour, faded back
+ * to 1 (no change) by the fog's transmittance so a distant contact shadow does not cut the haze.
+ */
+function multiplyUnlitFragment(hasColors: boolean): string {
+  return `
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+  // color.a = opacity: how far toward the shadow colour the target is pulled.
+  let m = mix(vec3<f32>(1.0), u_draw.color.rgb${hasColors ? " * in.color.rgb" : ""}, u_draw.color.a);
+  return vec4<f32>(mix(m, vec3<f32>(1.0), augengine_fog_factor(in.worldPos)), 1.0);
+}
+`;
+}
+
+/**
  * Double-sided variant of a lit fragment shader: back faces flip the
  * interpolated normal before any lighting reads it (glTF doubleSided).
  */
@@ -454,8 +591,11 @@ function getFragmentShader(
   hasMetallicRoughnessTexture: boolean,
   hasNormalTexture: boolean,
   alphaMask = false,
+  rim = false,
+  fill = false,
 ): string {
   const colorMult = hasColors ? " * in.color.rgb" : "";
+  const textured = hasBaseColorTexture || hasMetallicRoughnessTexture || hasNormalTexture;
   switch (kind) {
     case "unlit":
       return `
@@ -480,6 +620,8 @@ fn geometry_schlick_ggx(NdotV: f32, roughness: f32) -> f32 {
   let k = (r * r) / 8.0;
   return NdotV / (NdotV * (1.0 - k) + k);
 }
+// @!paint-begin
+// @!toon-begin
 // Cook-Torrance response to one light arriving along L, times N·L.
 fn augengine_pbr_light(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, F0: vec3<f32>) -> vec3<f32> {
   let H = normalize(V + L);
@@ -494,18 +636,43 @@ fn augengine_pbr_light(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albedo: vec3<f3
   let kd = (vec3<f32>(1.0) - F) * (1.0 - metallic);
   return (kd * albedo / 3.14159265 + spec) * NdotL;
 }
+// @!toon-end
+// @toon-begin
+// Toon response to one light along L: the diffuse goes through the bands
+// (augengine_toon_band) instead of N·L, and the highlight is one flat shape
+// (N·H past a roughness-dependent edge; faint on rough surfaces). No GGX or
+// Fresnel: it runs per light (up to 8 lamps at night), and a lean shader
+// keeps occupancy on integrated GPUs. Same signature as the Cook-Torrance
+// version it replaces.
+fn augengine_pbr_light(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, F0: vec3<f32>) -> vec3<f32> {
+  let band = augengine_toon_band(max(dot(N, L), 0.0));
+  let edge = 1.0 - 0.12 * roughness * roughness;
+  let gloss = 1.0 - roughness;
+  let spot = smoothstep(edge - 0.008, edge + 0.004, max(dot(N, normalize(V + L)), 0.0)) * gloss * gloss;
+  return albedo * ((1.0 - metallic) / 3.14159265 * band) + (F0 + (vec3<f32>(1.0) - F0) * 0.25) * (spot * band * 0.6);
+}
+// @toon-end
+// @!paint-end
+// @paint-begin
+${PAINT_WGSL}
+// @paint-end
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-  ${hasBaseColorTexture ? "let baseSample = textureSample(t_base_color, s_pbr, in.uv);" : ""}
+  ${textured ? (fill ? "// Character light variant: no texture repeat (params.w = fill strength, emissive.a = rim colour).\n  let uv = in.uv;" : "// Texture repeat: params.w = u factor, emissive.a = v factor; 0 (the default) means 1.\n  let uv = in.uv * vec2<f32>(select(1.0, u_draw.params.w, u_draw.params.w > 0.0), select(1.0, u_draw.emissive.a, u_draw.emissive.a > 0.0));") : ""}
+  ${hasBaseColorTexture ? "let baseSample = textureSample(t_base_color, s_pbr, uv);" : ""}
   ${alphaMask ? "// glTF alphaMode MASK: params.z = alphaCutoff / baseColorFactor.a.\n  if (baseSample.a < u_draw.params.z) { discard; }" : ""}
   let albedo = u_draw.color.rgb${colorMult}${hasBaseColorTexture ? " * baseSample.rgb" : ""};
-  let metallic = u_draw.params.x${hasMetallicRoughnessTexture ? " * textureSample(t_metallic_roughness, s_pbr, in.uv).b" : ""};
-  let roughness = u_draw.params.y${hasMetallicRoughnessTexture ? " * textureSample(t_metallic_roughness, s_pbr, in.uv).g" : ""};
+  let metallic = u_draw.params.x${hasMetallicRoughnessTexture ? " * textureSample(t_metallic_roughness, s_pbr, uv).b" : ""};
+  let roughness = u_draw.params.y${hasMetallicRoughnessTexture ? " * textureSample(t_metallic_roughness, s_pbr, uv).g" : ""};
   var N = normalize(in.worldNormal);
-  ${hasNormalTexture ? "N = augengine_sample_normal(N, in.worldPos, in.uv);" : ""}
+  ${hasNormalTexture ? "N = augengine_sample_normal(N, in.worldPos, uv);" : ""}
   let V = normalize(u_frame.cameraPos.xyz - in.worldPos);
   let F0 = mix(vec3<f32>(0.04), albedo, metallic);
   let Lkey = normalize(-u_frame.lightDir.xyz);
+  // @paint-begin
+  // Brush strokes (strength in color.a) wobble the band edges and the painted value.
+  augengine_paint_jit = augengine_brush(in.worldPos, N) * u_draw.color.a;
+  // @paint-end
   var lit = augengine_pbr_light(N, V, Lkey, albedo, metallic, roughness, F0)
     * u_frame.lightColor.rgb * augengine_shadow(in.worldPos, N, in.clipPos.xy);
   for (var i = 0u; i < u32(u_frame.counts.x); i = i + 1u) {
@@ -516,7 +683,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let la = augengine_local_light(i, in.worldPos);
     lit = lit + augengine_pbr_light(N, V, la.xyz, albedo, metallic, roughness, F0) * u_frame.localLights[i].radianceInner.rgb * la.w;
   }
+  ${fill ? FILL_WGSL + "\n" : ""}// @!paint-begin
+  // @!toon-begin
   let amb = augengine_ambient(N, in.probeR, in.probeG, in.probeB, in.probeCov);
+  // @!toon-end
+  // @toon-begin
+  // Toon: the ambient for a normal bent toward up (one evaluation), so a surface reads as one colour field.
+  let amb = augengine_ambient(normalize(mix(N, vec3<f32>(0.0, 1.0, 0.0), u_frame.shadowSoft2.w)), in.probeR, in.probeG, in.probeB, in.probeCov);
+  // @toon-end
+  // @!paint-end
+  // @paint-begin
+  // Paint: a flat ambient field (normal bent toward up), lifted a little so shadow sides keep their colour.
+  let amb = augengine_ambient(normalize(mix(N, vec3<f32>(0.0, 1.0, 0.0), 0.45)), in.probeR, in.probeG, in.probeB, in.probeCov) * 1.15;
+  // @paint-end
   // @natural-begin
   if (u_frame.envParams.x > 0.5) {
     lit = lit + augengine_env_ibl(N, V, albedo, metallic, roughness, F0, amb);
@@ -530,7 +709,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   // @natural-begin
   }
   // @natural-end
-  let fogged = augengine_fog_apply(lit, in.worldPos);
+  // @paint-begin
+  lit = augengine_paint_finish(lit);
+  // @paint-end
+  ${rim && !alphaMask ? RIM_WGSL.replace("RIM_TINT", textured && !fill ? "" : RIM_TINT_WGSL) + "\n" : ""}let fogged = augengine_fog_apply(lit, in.worldPos);
   return vec4<f32>(fogged * u_frame.exposure.rgb + u_draw.emissive.rgb * u_frame.exposure.a, 1.0);
 }
 `;
@@ -658,6 +840,131 @@ fn augengine_morph_normal(vertex_idx: u32) -> vec3<f32> {
   return offset;
 }
 `;
+
+/**
+ * Signboard paint (phase 5, material `paint`, PipelineKey.paint). Replaces the Cook-Torrance light
+ * response: N.L goes through three flat steps (shadow, half-tone, lit) whose edges are wobbled by a
+ * brush-stroke noise (long strokes along a diagonal of the surface's dominant plane, world space),
+ * one flat highlight shape, and the finished value carries a little of the same strokes and a
+ * saturation lift - the look of a hand-painted shop signboard. Spliced only into the paint variant.
+ */
+export const PAINT_WGSL = `var<private> augengine_paint_jit: f32 = 0.0;
+fn augengine_paint_hash(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+fn augengine_paint_noise(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = augengine_paint_hash(i);
+  let b = augengine_paint_hash(i + vec2<f32>(1.0, 0.0));
+  let c = augengine_paint_hash(i + vec2<f32>(0.0, 1.0));
+  let d = augengine_paint_hash(i + vec2<f32>(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+// Brush strokes in -1..1 on the plane the surface faces most (triplanar pick, no blending).
+fn augengine_brush(P: vec3<f32>, N: vec3<f32>) -> f32 {
+  let a = abs(N);
+  var uv = P.xy;
+  if (a.y >= a.x && a.y >= a.z) { uv = P.xz; } else if (a.x >= a.z) { uv = P.zy; }
+  let r = vec2<f32>(uv.x * 0.8 + uv.y * 0.6, uv.y * 0.8 - uv.x * 0.6);
+  let n = augengine_paint_noise(vec2<f32>(r.x * 2.2, r.y * 10.0)) * 0.65 + augengine_paint_noise(vec2<f32>(r.x * 5.5, r.y * 24.0)) * 0.35;
+  return n * 2.0 - 1.0;
+}
+// Signboard response to one light along L: three flat steps, a flat highlight.
+fn augengine_pbr_light(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, F0: vec3<f32>) -> vec3<f32> {
+  let x = max(dot(N, L), 0.0) + augengine_paint_jit * 0.2;
+  let w = 0.03;
+  let band = smoothstep(0.1 - w, 0.1 + w, x) * 0.5 + smoothstep(0.5 - w, 0.5 + w, x) * 0.5;
+  let gloss = 1.0 - roughness;
+  let spot = smoothstep(0.93 - 0.01, 0.93 + 0.01, max(dot(N, normalize(V + L)), 0.0) + augengine_paint_jit * 0.03) * gloss * gloss;
+  return albedo * ((1.0 - metallic * 0.6) / 3.14159265 * band) + (F0 + (vec3<f32>(1.0) - F0) * 0.3) * (spot * band * 0.55);
+}
+// The painted value: a little of the strokes and a saturation lift.
+fn augengine_paint_finish(c: vec3<f32>) -> vec3<f32> {
+  let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let sat = mix(vec3<f32>(l), c, 1.0 + 0.3 * u_draw.color.a);
+  return max(sat, vec3<f32>(0.0)) * (1.0 + augengine_paint_jit * 0.09);
+}`;
+
+/**
+ * Ink outline (phase 5, material `ink`; "outline" kind, PipelineKey.ink): an inverted hull drawn
+ * with front faces culled, pushed out in WORLD space so a skinned body (vertices already in world
+ * space) and a scaled prop get the same line. Width = clamp(distance x params.x, params.y,
+ * params.z) x a per-vertex brush wobble (stable: hashed from the vertex index). params.w = 1 pushes
+ * along the box's own face directions (a box's split normals would crack the hull at its corners).
+ * The line takes the frame fog, so distant lines fade with the scene.
+ */
+export const INK_WGSL = /* wgsl */ `
+struct VertexIn { @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @builtin(vertex_index) vi: u32 };
+struct VertexOut { @builtin(position) clipPos: vec4<f32>, @location(0) fogT: f32 };
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+  var out: VertexOut;
+  let world = (u_draw.model * vec4<f32>(in.position, 1.0)).xyz;
+  var push = normalize((u_draw.model * vec4<f32>(in.normal, 0.0)).xyz);
+  if (u_draw.params.w > 0.5) {
+    let sg = sign(in.position);
+    push = normalize(u_draw.model[0].xyz) * sg.x + normalize(u_draw.model[1].xyz) * sg.y + normalize(u_draw.model[2].xyz) * sg.z;
+  }
+  let dist = length(u_frame.cameraPos.xyz - world);
+  let wob = 0.7 + 0.6 * fract(sin(f32(in.vi % 4096u) * 12.9898) * 43758.5453);
+  let w = clamp(dist * u_draw.params.x, u_draw.params.y, u_draw.params.z) * wob;
+  let p = world + push * w;
+  out.clipPos = u_frame.viewProj * vec4<f32>(p, 1.0);
+  out.fogT = augengine_fog_factor(p);
+  return out;
+}
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(mix(u_draw.color.rgb, u_frame.fog.rgb, in.fogT) * u_frame.exposure.a, 1.0);
+}
+`;
+
+/**
+ * Opt-in rim light for PBR draws (material `rim`, packed into params.z; never
+ * in alpha-masked variants, where params.z is the cutoff). A Fresnel edge term
+ * lit by what is BEHIND the surface as seen from the camera: each local light
+ * and the key light contribute in proportion to how far they back-light the
+ * fragment, plus a little of the fog / horizon colour so a silhouette still
+ * separates from a dark background. With rim = 0 (every material that does
+ * not set it) the branch is skipped and the shaded colour is unchanged.
+ */
+export const RIM_WGSL = `// Rim light (material rim, params.z).
+  let rimK = u_draw.params.z;
+  if (rimK > 0.0) {
+    let edge = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+    let fr = edge * edge * edge;
+    var rimL = u_frame.fog.rgb * 0.6 + u_frame.lightColor.rgb * (0.05 + 0.4 * max(dot(-V, Lkey), 0.0)) * clamp(dot(N, Lkey) + 0.6, 0.0, 1.0);
+    for (var ri = 0u; ri < u32(u_frame.counts.y); ri = ri + 1u) {
+      let rl = augengine_local_light(ri, in.worldPos);
+      rimL = rimL + u_frame.localLights[ri].radianceInner.rgb * rl.w * (0.04 + 0.35 * max(dot(-V, rl.xyz), 0.0)) * clamp(dot(N, rl.xyz) + 0.6, 0.0, 1.0);
+    }
+    RIM_TINT
+    lit = lit + rimL * (fr * rimK);
+  }`;
+
+/**
+ * Character light (material `fill`, params.w; the fill variant only): a key from beside the lens - the
+ * view direction raised and turned a little to one side - through the material's own light response
+ * (the paint bands on painted draws), warm white, unshadowed, diffuse only (roughness 1: a light from
+ * the lens would put a plastic highlight in the middle of every surface). With fill = 0 the branch
+ * is skipped.
+ */
+export const FILL_WGSL = `// Character light (material fill, params.w).
+  let fillK = u_draw.params.w;
+  if (fillK > 0.0) {
+    let fSide = cross(vec3<f32>(0.0, 1.0, 0.0), V);
+    let fL = normalize(V + vec3<f32>(0.0, 0.55, 0.0) + fSide * (0.5 * inverseSqrt(max(dot(fSide, fSide), 1e-4))));
+    lit = lit + augengine_pbr_light(N, V, fL, albedo, metallic, 1.0, F0) * (vec3<f32>(1.0, 0.9, 0.8) * fillK);
+  }`;
+
+/** Rim colour (material rimColor) unpacked from emissive.a; untextured variants and the fill variant only (other textured ones use it for uv tiling). */
+export const RIM_TINT_WGSL = `let rimPk = u_draw.emissive.a;
+    if (rimPk >= 1.0) {
+      let rimBits = u32(rimPk - 1.0);
+      rimL = rimL + vec3<f32>(f32((rimBits >> 16u) & 255u), f32((rimBits >> 8u) & 255u), f32(rimBits & 255u)) * (0.9 / 255.0);
+    }`;
 
 /** A JS number as a WGSL f32 literal (always with a decimal point). */
 export function wgslF32(x: number): string {
@@ -918,7 +1225,12 @@ fn augengine_shadow_cascade(lp: vec4<f32>, texel: f32, bias: f32, slot: f32, cas
   return sum / 9.0;
 }
 
+// @!toon-begin
 fn augengine_shadow(worldPos: vec3<f32>, N: vec3<f32>, fragXY: vec2<f32>) -> f32 {
+// @!toon-end
+// @toon-begin
+fn augengine_shadow_soft(worldPos: vec3<f32>, N: vec3<f32>, fragXY: vec2<f32>) -> f32 {
+// @toon-end
   if (u_frame.lightColor.a < 0.5) { return 1.0; }
   // Receiver plane for PCSS, taken before any per-pixel branch (derivatives
   // need uniform control flow). Fixed-PCF qualities skip it.
@@ -950,6 +1262,23 @@ fn augengine_shadow(worldPos: vec3<f32>, N: vec3<f32>, fragXY: vec2<f32>) -> f32
   let far = augengine_shadow_cascade(lp1, u_frame.shadowParams2.x, u_frame.shadowParams2.y, 1.0, cascades, u_frame.shadowSoft.z, fragXY, rp);
   return mix(near, select(far, 1.0, far < 0.0), w);
 }
+// @toon-begin
+// Toon: a shadow edge is one step, smoothed over a few times the band softness.
+fn augengine_shadow(worldPos: vec3<f32>, N: vec3<f32>, fragXY: vec2<f32>) -> f32 {
+  let s = augengine_shadow_soft(worldPos, N, fragXY);
+  let w = max(u_frame.shadowSoft2.z * 3.0, 0.05);
+  return smoothstep(0.5 - w, 0.5 + w, s);
+}
+// Banded diffuse response to N·L (stylize.ts toonBand mirrors it). counts.w =
+// bands (2 or 3), shadowSoft2.z = half-width of each step.
+fn augengine_toon_band(x: f32) -> f32 {
+  let w = max(u_frame.shadowSoft2.z, 1e-3);
+  let lit = smoothstep(${wgslF32(TOON_LIT_THRESHOLD)} - w, ${wgslF32(TOON_LIT_THRESHOLD)} + w, x);
+  if (u_frame.counts.w < 2.5) { return lit; }
+  let full = smoothstep(${wgslF32(TOON_FULL_THRESHOLD)} - w, ${wgslF32(TOON_FULL_THRESHOLD)} + w, x);
+  return lit * (${wgslF32(TOON_MID_LEVEL)} + ${wgslF32(1 - TOON_MID_LEVEL)} * full);
+}
+// @toon-end
 
 // Ambient for a surface normal: the flat frame ambient, or — when the sky-shaped
 // ambient is on — the zonal SH of the sky: k0 + k1·n.y + k2·(3·n.y² − 1).
@@ -976,6 +1305,7 @@ fn augengine_env_irradiance(N: vec3<f32>) -> vec3<f32> {
 // Fdez-Agüera's (2019) multiple-scattering compensation so rough and metallic
 // surfaces do not lose the energy single-scatter GGX drops. irr = diffuse
 // irradiance / π (sky SH9 or probes). Mirrors ibl-brdf.ts.
+// @!toon-begin
 fn augengine_env_ibl(N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, F0: vec3<f32>, irr: vec3<f32>) -> vec3<f32> {
   let R = reflect(-V, N);
   let nDotV = clamp(dot(N, V), 1e-4, 1.0);
@@ -993,6 +1323,21 @@ fn augengine_env_ibl(N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, metallic: f3
   let specOcc = clamp(dot(irr, lw) / max(dot(augengine_env_irradiance(N), lw), 1e-4), 0.0, 1.0);
   return pre * FssEss * specOcc + irr * (multi + kd);
 }
+// @!toon-end
+// @toon-begin
+// Toon: reflections as broad soft shapes (roughness raised to 0.55) and a
+// flat diffuse; no multiple-scattering or specular-occlusion detail.
+fn augengine_env_ibl(N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, metallic: f32, roughness: f32, F0: vec3<f32>, irr: vec3<f32>) -> vec3<f32> {
+  let r = max(roughness, 0.55);
+  let R = reflect(-V, N);
+  let nDotV = clamp(dot(N, V), 1e-4, 1.0);
+  let pre = textureSampleLevel(t_env, s_env, R, r * u_frame.envParams.y).rgb * u_frame.envParams.z;
+  let AB = textureSampleLevel(t_dfg, s_env, vec2<f32>(nDotV, r), 0.0).rg;
+  let FssEss = F0 * AB.x + AB.y;
+  let kd = albedo * (1.0 - metallic) * max(vec3<f32>(1.0) - FssEss, vec3<f32>(0.0));
+  return pre * FssEss * 0.8 + irr * kd;
+}
+// @toon-end
 
 // @natural-end
 // With irradiance probes on, the probes (relative to the flat ambient; their

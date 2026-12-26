@@ -113,7 +113,7 @@ describe("glTF alphaMode MASK / doubleSided pipeline variants", () => {
   it("the mask variant discards below params.z before any lighting; others never discard", () => {
     const src = buildWgsl({ ...tex, alphaMask: true });
     const fs = src.slice(src.indexOf("fn fs_main("));
-    expect(fs).toContain("let baseSample = textureSample(t_base_color, s_pbr, in.uv);");
+    expect(fs).toContain("let baseSample = textureSample(t_base_color, s_pbr, uv);");
     const discardAt = fs.indexOf("if (baseSample.a < u_draw.params.z) { discard; }");
     expect(discardAt).toBeGreaterThan(0);
     expect(discardAt).toBeLessThan(fs.indexOf("augengine_shadow("));

@@ -22,10 +22,12 @@ test("live: boots under /detective, renders, and a real model line comes back", 
   const health = await (await request.get("/api/detective/health")).json();
   expect(health.llm).toBe(true);
   await page.goto("/detective");
-  await expect.poll(() => page.evaluate(() => (window as any).__detective?.mode())).toBe("llm");
+  await expect.poll(() => page.evaluate(() => (window as any).__detective?.serverMode())).toBe("llm");
   await page.getByTestId("start").click();
+  await page.getByTestId("consent-yes").click();
   await page.getByTestId("suspect-ines").click();
   await expect(page.getByTestId("ask-send")).toBeEnabled({ timeout: 30_000 });
+  await page.getByTestId("ask-own").click();
   await page.getByTestId("ask-input").fill("Where were you when the tea was made?");
   await page.getByTestId("ask-send").click();
   await expect(page.getByTestId("ask-send")).toBeEnabled({ timeout: 30_000 });
@@ -54,6 +56,7 @@ test("live: forced offline shows the resting note and scripted lines", async ({ 
   await expect(page.locator("#dtv-resting-note")).toBeVisible();
   await page.getByTestId("start").click();
   await page.getByTestId("suspect-ines").click();
+  await page.getByTestId("ask-own").click();
   await page.getByTestId("ask-input").fill("Where were you when the tea was made?");
   await page.getByTestId("ask-send").click();
   await expect(page.getByTestId("speech-line")).not.toBeEmpty();

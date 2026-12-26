@@ -14,15 +14,30 @@ const ROOMS: Record<string, string[]> = {
   conservatory: ["conservatory.planter", "conservatory.orchids"],
 };
 
+/** Examine an object: its close-up card opens; look at every detail, then close it. */
+async function examine(page: Page, obj: string): Promise<void> {
+  await page.getByTestId(`obj-${obj}`).click();
+  await expect(page.getByTestId("clue-card")).toBeVisible();
+  for (const d of await page.locator("#clue-details .detail").all()) await d.click();
+  await page.getByTestId("clue-close").click();
+}
+
+/** Dead Air is a paid case; the web build's stub unlocks it for free. */
+async function chooseDeadAir(page: Page): Promise<void> {
+  await page.getByTestId("case-card-deadair").click();
+  await page.getByTestId("unlock").click();
+  await expect(page.getByTestId("start")).toBeVisible();
+}
+
 async function start(page: Page): Promise<void> {
-  await page.goto("/?offline=1");
+  await page.goto("/?offline=1&notour");
   await page.getByTestId("start").click();
 }
 
 async function searchHouse(page: Page, shots = false): Promise<void> {
   for (const [room, objs] of Object.entries(ROOMS)) {
     await page.getByTestId(`room-${room}`).click();
-    for (const o of objs) await page.getByTestId(`obj-${o}`).click();
+    for (const o of objs) await examine(page, o);
     if (shots) {
       await page.waitForTimeout(900);
       await page.screenshot({ path: join(SHOTS, `room-${room}.png`) });
@@ -32,12 +47,23 @@ async function searchHouse(page: Page, shots = false): Promise<void> {
 }
 
 async function waitIdle(page: Page): Promise<void> {
-  await expect(page.getByTestId("ask-send")).toBeEnabled();
+  await expect(page.getByTestId("show-evidence")).toBeEnabled();
 }
 
+/** Tap a suspect, then one of their question chips (no typing). */
+async function askChip(page: Page, suspect: string, topic: string): Promise<string> {
+  await page.getByTestId(`suspect-${suspect}`).click();
+  await waitIdle(page);
+  await page.getByTestId(`chip-${topic}`).click();
+  await waitIdle(page);
+  return (await page.getByTestId("speech-line").textContent()) ?? "";
+}
+
+/** "Ask your own…": the free-text path. */
 async function ask(page: Page, suspect: string, text: string): Promise<string> {
   await page.getByTestId(`suspect-${suspect}`).click();
   await waitIdle(page);
+  await page.getByTestId("ask-own").click();
   await page.getByTestId("ask-input").fill(text);
   await page.getByTestId("ask-send").click();
   await waitIdle(page);
@@ -45,18 +71,21 @@ async function ask(page: Page, suspect: string, text: string): Promise<string> {
 }
 
 async function present(page: Page, evidence: string): Promise<string> {
-  await page.getByTestId("present-select").selectOption(evidence);
-  await page.getByTestId("present-send").click();
+  await page.getByTestId("show-evidence").click();
+  await page.getByTestId(`ev-chip-${evidence}`).click();
   await waitIdle(page);
   return (await page.getByTestId("speech-line").textContent()) ?? "";
 }
 
-async function accuse(page: Page, suspect: string, method: string, motive: string, evidence: string[]): Promise<string> {
+/** Fill the deduction board (blank id → word id) and accuse. */
+async function accuse(page: Page, answers: Record<string, string>): Promise<string> {
   await page.getByTestId("accuse-open").click();
-  await page.getByTestId("acc-suspect").selectOption(suspect);
-  await page.getByTestId("acc-method").selectOption(method);
-  await page.getByTestId("acc-motive").selectOption(motive);
-  for (const e of evidence) await page.getByTestId(`acc-ev-${e}`).check();
+  for (const [blank, word] of Object.entries(answers)) {
+    // The board moves on to the next empty blank by itself; tapping a selected blank would deselect it.
+    const b = page.getByTestId(`blank-${blank}`);
+    if (!((await b.getAttribute("class")) ?? "").includes("selected")) await b.click();
+    await page.getByTestId(`word-${word}`).click();
+  }
   await page.getByTestId("acc-confirm").click();
   return (await page.getByTestId("result-headline").textContent()) ?? "";
 }
@@ -71,11 +100,11 @@ test("plays the whole case to the correct accusation (offline dialogue)", async 
   await searchHouse(page, true);
   await expect(page.getByTestId("nb-C_GLOVE")).toBeVisible();
 
-  const teodor = await ask(page, "teodor", "Did you see anyone near the kitchen?");
+  const teodor = await askChip(page, "teodor", "room:kitchen");
   expect(teodor).toMatch(/Pike/);
   await expect(page.getByTestId("nb-T_TEODOR_SAW_DESMOND")).toBeVisible();
 
-  const lie = await ask(page, "desmond", "Where were you this evening?");
+  const lie = await askChip(page, "desmond", "alibi");
   expect(lie).toMatch(/never set foot in the kitchen/);
   await present(page, "C_GLOVE");
   const crack = await present(page, "T_TEODOR_SAW_DESMOND");
@@ -83,7 +112,7 @@ test("plays the whole case to the correct accusation (offline dialogue)", async 
   await page.waitForTimeout(800);
   await page.screenshot({ path: join(SHOTS, "parlour-desmond-closeup.png") });
 
-  const headline = await accuse(page, "desmond", "poison_tea", "inheritance", ["C_GLOVE", "C_CABINET", "C_WILL"]);
+  const headline = await accuse(page, { who: "p:desmond", means: "w_foxglove", vehicle: "w_flask", motive: "w_will" });
   expect(headline).toMatch(/Case closed/);
   await page.screenshot({ path: join(SHOTS, "verdict-solved.png") });
   expect(errors).toEqual([]);
@@ -92,14 +121,18 @@ test("plays the whole case to the correct accusation (offline dialogue)", async 
 test("a wrong accusation loses, and the suspect remembers it next case", async ({ page }) => {
   await start(page);
   await page.getByTestId("room-dome").click();
-  for (const o of ROOMS.dome!) await page.getByTestId(`obj-${o}`).click();
+  for (const o of ROOMS.dome!) await examine(page, o);
   await page.getByTestId("room-parlour").click();
   await ask(page, "teodor", "What did you and the professor talk about?");
-  const headline = await accuse(page, "teodor", "poison_tea", "stolen_research", ["C_LETTER", "C_FLASK"]);
-  expect(headline).toMatch(/innocent/);
+  const headline = await accuse(page, { who: "p:teodor", means: "w_cold", vehicle: "w_flask", motive: "w_comet" });
+  // A miss reports only how close it was, and never the answer.
+  expect(headline).toMatch(/0 of 3 links/);
+  await expect(page.getByTestId("result-body")).not.toContainText("Desmond");
   await page.screenshot({ path: join(SHOTS, "verdict-wrong.png") });
 
-  // New case, same browser profile: Teodor remembers being accused.
+  // Give up, then a new case in the same browser profile: Teodor remembers being accused.
+  await page.getByTestId("result-giveup").click();
+  await expect(page.getByTestId("result-body")).toContainText("What really happened");
   await page.getByTestId("new-case").click();
   await page.getByTestId("suspect-teodor").click();
   await expect(page.locator("#memory-note")).toContainText("accused me last time");
@@ -136,11 +169,15 @@ test("frame stats on this machine", async ({ page }) => {
 test("model mode: a real model line streams in and passes the guardrail", async ({ page, request }) => {
   const health = await (await request.get("/api/detective/health")).json();
   test.skip(!health.llm, "no LLM key on this server");
-  await page.goto("/");
-  await expect.poll(() => page.evaluate(() => (window as any).__detective.mode())).toBe("llm");
+  await page.goto("/?notour");
+  await expect.poll(() => page.evaluate(() => (window as any).__detective.serverMode())).toBe("llm");
   await page.getByTestId("start").click();
+  // Nothing the player types is sent until they agree.
+  await page.getByTestId("consent-yes").click();
+  await expect.poll(() => page.evaluate(() => (window as any).__detective.mode())).toBe("llm");
   await page.getByTestId("suspect-ines").click();
   await expect(page.getByTestId("ask-send")).toBeEnabled({ timeout: 30_000 });
+  await page.getByTestId("ask-own").click();
   await page.getByTestId("ask-input").fill("Where were you when the tea was made?");
   await page.getByTestId("ask-send").click();
   await expect(page.getByTestId("ask-send")).toBeEnabled({ timeout: 30_000 });
@@ -153,15 +190,17 @@ test("model mode: a real model line streams in and passes the guardrail", async 
 });
 
 test("Dead Air: case selection, evidence, verdict and share card", async ({ page }) => {
-  await page.goto("/?offline=1");
-  await page.getByTestId("case-card-deadair").click();
+  await page.goto("/?offline=1&notour");
+  await chooseDeadAir(page);
   await page.getByTestId("start").click();
   await page.getByTestId("room-studio").click();
-  await page.getByTestId("obj-studio.mic").click();
+  await examine(page, "studio.mic");
+  await page.getByTestId("room-engineering").click();
+  await examine(page, "engineering.bench");
   await page.getByTestId("room-office").click();
-  for (const id of ["office.ledger", "office.basket"]) await page.getByTestId("obj-" + id).click();
+  for (const id of ["office.ledger", "office.basket"]) await examine(page, id);
   await page.getByTestId("room-lobby").click();
-  const headline = await accuse(page, "ebun", "electrocuted", "hide_theft", ["C_CABLE","C_LEDGER","C_TAG"]);
+  const headline = await accuse(page, { who: "p:ebun", means: "w_spare", vehicle: "w_stand", motive: "w_money" });
   expect(headline).toMatch(/Case closed/);
   await expect(page.getByTestId("share-download")).toHaveAttribute("href", /^(data:image|blob:)/);
   await expect(page.getByTestId("share-text")).not.toHaveValue("");
@@ -169,8 +208,8 @@ test("Dead Air: case selection, evidence, verdict and share card", async ({ page
 
 test("Dead Air: a mobile player can choose a case and inspect its rooms", async ({ page }) => {
   await page.setViewportSize({width:390,height:844});
-  await page.goto("/?offline=1");
-  await page.getByTestId("case-card-deadair").click();
+  await page.goto("/?offline=1&notour");
+  await chooseDeadAir(page);
   await page.getByTestId("start").click();
   const toggle = page.getByTestId("toggle-rooms");
   if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();

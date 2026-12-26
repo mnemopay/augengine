@@ -3,7 +3,20 @@
 export {
   buildBoneMatrices,
   skinVertexLBS,
+  skinVertexDQ,
+  boneDualQuats,
+  writeDualQuat,
+  DQ_FLOATS_PER_JOINT,
 } from "./skinning.js";
+export { heroCapsules, type HeroCapsule, type HeroCapsuleOptions } from "./hero-capsules.js";
+export { ContactShadows, contactBlobMesh, contactPatch, type ContactPoint, type ContactShadowOptions, type ContactMeshUploader } from "./contact-shadows.js";
+export { CharacterLod, pickLod, screenHeightFraction } from "./character-lod.js";
+export { parseBvh, bvhClip, type BvhFile, type BvhJoint } from "./bvh.js";
+export {
+  HERO_BUDGET, CROWD_BUDGET, RECOMMENDED_BONES, FIGHTER_CLIPS,
+  characterFacts, checkCharacter, checkClips, clipFacts, trimClip, retimeContact, contactTime,
+  type IntakeBudget, type IntakeCheck, type CheckLevel, type CharacterFacts, type ClipSpec, type ClipFacts,
+} from "./intake.js";
 
 export {
   buildRetargetConfig,
@@ -143,3 +156,12 @@ export {
   type FaceRigOptions,
   type FaceRigResult,
 } from "./face-rig.js";
+
+export { PoseSolver, qmul, qinv, qnorm, qaxis, qscale, qslerpish, qrot, qfromto, type V3, type Q4, type RootXform } from "./pose-solver.js";
+export { mergeCharacter, assertSharedSkin, uploadCharacter, mergeTexturedCharacter, uploadTexturedCharacter, buildCharacterInstance, type MergedMesh, type CharacterInstance, type MeshUploader, type TexturedMeshUploader, type UploadCharacterOptions, type UploadTexturedOptions } from "./merged-character.js";
+export { paintRegions, silhouetteMetrics, type PaintRule, type PaintableMesh, type SilhouetteMetrics } from "./outfit.js";
+export { SpringChain, quatYTo, type SpringChainOptions } from "./spring-chain.js";
+export { bulkMesh, lengthenBones, skinSkeleton, jointFactors, bodyFrame, meshBounds, bindPositionFromInverseBind, type BulkFactor, type ProportionRules, type BoneLengthRules, type SkinSkeleton, type BulkableMesh, type BodyFrame } from "./proportions.js";
+export { bindClipFile, serializeClip, type ClipFile, type ClipFileNode } from "./clip-file.js";
+export { deformationReport, poseWorldMatrices, skinPositions, meshEdges, frameStats, type DeformClipReport, type DeformFrameStats, type DeformCheckOptions } from "./deform-check.js";
+export { pinDetachedFeet, detachedFeetLayout, type DetachedFeetLayout } from "./retarget-fixup.js";

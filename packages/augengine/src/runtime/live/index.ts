@@ -249,6 +249,32 @@ export {
   type SplatBufferLike,
 } from "./webgpu/splat.js";
 export { LiveRuntime, type LiveRuntimeOptions, type FrameMetric } from "./loop.js";
+export {
+  resolveStylize,
+  stylizePostActive,
+  buildGradeLut,
+  identityLut,
+  sampleLut,
+  gradeColor,
+  skinWeight,
+  rgbToHsv,
+  hsvToRgb,
+  hueDelta,
+  sigmoidContrast,
+  toonBand,
+  inkLineStep,
+  TOON_LIT_THRESHOLD,
+  TOON_FULL_THRESHOLD,
+  TOON_MID_LEVEL,
+  type StylizeOptions,
+  type StylizeGrade,
+  type StylizeInk,
+  type StylizeHalftone,
+  type StylizeCel,
+  type ResolvedStylize,
+  type GradeParams,
+  type HueShift,
+} from "./webgpu/stylize.js";
 export { cubeMesh, cylinderMesh, planeMesh, sphereMesh, type MeshData } from "./webgpu/primitives.js";
 export {
   BLOOM_EXTRACT_PASS,
@@ -268,9 +294,26 @@ export {
 export {
   SKINNING_COMPUTE_WGSL,
   SKINNING_COMPUTE_WGSL_UV,
+  SKINNING_COMPUTE_DQ_WGSL,
+  SKINNING_COMPUTE_DQ_WGSL_UV,
+  packSkinDualQuats,
+  dqBoneFloats,
   buildBoneMatricesGltf,
   applyAnimationTrack,
 } from './webgpu/skinning.js';
+export {
+  HERO_MAX_CAPSULES,
+  HERO_UNIFORM_FLOATS,
+  heroOf,
+  packHeroUniform,
+  pickCapsuleLights,
+  heroWrapDiffuse,
+  skinMaskOf,
+  capsuleVisibility,
+  capsuleOcclusion,
+  type HeroShading,
+  type ResolvedHero,
+} from "./webgpu/hero-shading.js";
 export {
   ProbeRing,
   PROBE_RING,

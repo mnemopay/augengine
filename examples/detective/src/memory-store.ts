@@ -8,7 +8,7 @@
  * - The in-progress game per case (localStorage), so a player can switch cases
  *   and come back to where they were.
  */
-import { DEFAULT_CASE_ID, caseById, coerceMemory, type GameState, type MemoryStore, type PlayerMemory } from "@mnemopay/augengine-detective";
+import { DEFAULT_CASE_ID, SAVED_LOG_LINES, coerceMemory, restoreGame, type GameState, type MemoryStore, type PlayerMemory } from "@mnemopay/augengine-detective";
 
 const DB = "augengine-detective";
 const STORE = "players";
@@ -94,25 +94,16 @@ export function playerId(): string {
 
 const progressKey = (pid: string, caseId: string) => `${DB}:progress:${pid}:${caseId}`;
 
-/** The saved in-progress game for a case, if it is intact and unfinished. */
+/**
+ * The saved in-progress game for a case, if there is one and it is unfinished.
+ * Whatever is stored goes through `restoreGame`: older shapes are migrated,
+ * tampered or broken fields are repaired or dropped, and junk loads as nothing.
+ */
 export function loadProgress(pid: string, caseId: string): GameState | null {
   try {
     const raw = localStorage.getItem(progressKey(pid, caseId));
     if (!raw) return null;
-    const s = JSON.parse(raw) as GameState;
-    const c = caseById(caseId);
-    const ok =
-      s &&
-      s.caseId === c.id &&
-      typeof s.turn === "number" &&
-      c.rooms.some((r) => r.id === s.room) &&
-      Array.isArray(s.notebook) &&
-      s.notebook.every((e) => typeof e === "string" && e in c.evidence) &&
-      Array.isArray(s.examined) &&
-      Array.isArray(s.log) &&
-      c.suspectOrder.every((id) => Array.isArray(s.presented?.[id]) && Array.isArray(s.cracked?.[id]) && Array.isArray(s.asked?.[id]));
-    if (!ok || s.accusation) return null;
-    return s;
+    return restoreGame(JSON.parse(raw), caseId);
   } catch {
     return null;
   }
@@ -121,7 +112,7 @@ export function loadProgress(pid: string, caseId: string): GameState | null {
 export function saveProgress(pid: string, state: GameState): void {
   try {
     if (state.accusation) localStorage.removeItem(progressKey(pid, state.caseId));
-    else localStorage.setItem(progressKey(pid, state.caseId), JSON.stringify({ ...state, log: state.log.slice(-60) }));
+    else localStorage.setItem(progressKey(pid, state.caseId), JSON.stringify({ ...state, log: state.log.slice(-SAVED_LOG_LINES) }));
   } catch {
     /* progress is a convenience */
   }

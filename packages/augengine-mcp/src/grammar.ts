@@ -43,6 +43,50 @@ export const BUILTIN_EFFECT_IDS = [
   "set_visible",
 ] as const;
 
+export type PredicateId = (typeof BUILTIN_PREDICATE_IDS)[number];
+export type EffectId = (typeof BUILTIN_EFFECT_IDS)[number];
+
+/** The checks that run before a verb and the effects it applies — fixed by the host. */
+export interface VerbGrammar {
+  preconditions: PredicateId[];
+  effects: EffectId[];
+  /** Whether the verb needs a target (entity id or world position). */
+  needsTarget: boolean;
+}
+
+/**
+ * Which checks guard each verb, and what it does, is the scene host's
+ * decision — never the calling agent's. An agent that could name its own
+ * preconditions would simply omit them (skip `target_in_range` and talk to
+ * someone across the map); one that could name its own effects would pick
+ * whatever mutation it liked. So `dispatch_action` takes only verb, actor,
+ * target and params; the rest is looked up here.
+ *
+ * `set_visible` is deliberately not reachable from any verb: hiding a
+ * character is a scene-authoring act, not something an agent does in play.
+ */
+export const VERB_GRAMMAR: Readonly<Record<(typeof BASE_VERBS)[number], VerbGrammar>> = {
+  say: { preconditions: ["actor_exists"], effects: ["emit_dialogue"], needsTarget: false },
+  talk: { preconditions: ["actor_exists", "target_exists", "target_in_range"], effects: ["emit_dialogue"], needsTarget: true },
+  move: { preconditions: ["actor_exists", "target_exists"], effects: ["move_to_target"], needsTarget: true },
+  look: { preconditions: ["actor_exists", "target_exists", "target_in_range"], effects: [], needsTarget: true },
+  emote: { preconditions: ["actor_exists"], effects: ["set_mood"], needsTarget: false },
+  use: { preconditions: ["actor_exists", "target_exists", "target_in_range"], effects: [], needsTarget: true },
+};
+
+/**
+ * Grammar for a verb. Scene-declared verbs (affordances, permitted verbs the
+ * host did not define) get the conservative default: the actor must exist,
+ * and if a target is named it must exist and be in range; no effects.
+ */
+export function grammarFor(verb: string, hasTarget: boolean): VerbGrammar {
+  const known = (VERB_GRAMMAR as Record<string, VerbGrammar | undefined>)[verb];
+  if (known) return known;
+  return hasTarget
+    ? { preconditions: ["actor_exists", "target_exists", "target_in_range"], effects: [], needsTarget: false }
+    : { preconditions: ["actor_exists"], effects: [], needsTarget: false };
+}
+
 function worldPosition(scene: Scene, id: EntityId): Vec3 | null {
   const cache = scene.worldTransforms();
   const idx = cache.indexById.get(id);

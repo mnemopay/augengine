@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.5.0-alpha.0 (2026-12-17)
+
+- **Tutorial / drill sequencer, `./gameplay`:** `StepRunner<E>` - prompt -> wait for N matching
+  game events -> success beat -> next step; per-step `enter` / `exit` hooks, skip a step or all,
+  progress and skipped-step reporting. Deterministic (time only through `update(dt)`).
+- **Escalating waves as data, `./gameplay`:** `WaveScript<S, C>` - waves start in order when the
+  enemies left are at or below a threshold and an optional context condition holds (e.g. a boss's
+  health), after a delay; generic over the spawn type.
+- **Device progress saves, `./persistence` (new subpath export):** `LocalSave<T>` (versioned,
+  sanitised on load, never throws on blocked / full / corrupt storage), `browserStore()`,
+  `memoryStore()`.
+- **Melee (additive):** `MeleeSim.enqueue(spawns, maxAlive?)` adds enemies mid-fight (they arrive
+  on the next step; a cleared fight reopens and fires `waveClear` again); `capacitorHapticsBackend`
+  drives the Capacitor Haptics plugin behind the `Haptics` hook; `AttackDef.turn` (view hint) and
+  `strikeTurn()` turn the body during a strike (back kicks), with the contact IK owning the limb;
+  `reachFoot` carries a **detached IK foot** (rigs whose foot bone is not a child of the shin)
+  rigidly with the shin, so leg IK actually moves the foot on those rigs.
+- **Body proportions, `./characters`:** `bulkMesh` thickens / slims body regions of a skinned
+  mesh per humanoid bone in its bind pose ([width, height, depth] in the body's own frame, found
+  by `bodyFrame`, so Z-up exports work); `lengthenBones` lengthens bones in the skeleton itself
+  (rest translation, every skin's inverse-bind matrices and the vertices move together - e.g.
+  broader shoulders); both wired into `uploadCharacter(..., { boneLengths, proportions })`.
 
 - **Fix: several characters sharing one skinned mesh all drew the same pose.** Compute
   skinning wrote into one output buffer per mesh, so two enemies from the same .glb rendered

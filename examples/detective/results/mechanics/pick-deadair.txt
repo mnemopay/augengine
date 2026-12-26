@@ -1,0 +1,154 @@
+iphone studio fit {"room":"studio","inside":4,"total":4,"window":[0,390,69.60000228881836,736.7999877929688]}
+iphone studio.mic: hit
+iphone studio.runsheet: hit
+iphone studio.jacket: hit
+iphone studio.turntable: hit
+iphone engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,390,69.60000228881836,736.7999877929688]}
+iphone engineering.bench: hit
+iphone engineering.rack: hit
+iphone engineering.ladder: hit
+iphone office fit {"room":"office","inside":4,"total":4,"window":[0,390,69.60000228881836,736.7999877929688]}
+iphone office.ledger: hit
+iphone office.memo: hit
+iphone office.basket: hit
+iphone office.typewriter: hit
+iphone bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,390,69.60000228881836,736.7999877929688]}
+iphone bandroom.case: hit
+iphone bandroom.piano: hit
+iphone bandroom.window: hit
+iphone ebun: hit
+iphone kunle: hit
+iphone adaeze: hit
+iphone sammy: hit
+iphone-se studio fit {"room":"studio","inside":4,"total":4,"window":[0,375,69.60000228881836,560]}
+iphone-se studio.mic: hit
+iphone-se studio.runsheet: hit
+iphone-se studio.jacket: hit
+iphone-se studio.turntable: hit
+iphone-se engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,375,69.60000228881836,560]}
+iphone-se engineering.bench: hit
+iphone-se engineering.rack: hit
+iphone-se engineering.ladder: hit
+iphone-se office fit {"room":"office","inside":4,"total":4,"window":[0,375,69.60000228881836,560]}
+iphone-se office.ledger: hit
+iphone-se office.memo: hit
+iphone-se office.basket: hit
+iphone-se office.typewriter: hit
+iphone-se bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,375,69.60000228881836,560]}
+iphone-se bandroom.case: hit
+iphone-se bandroom.piano: hit
+iphone-se bandroom.window: hit
+iphone-se ebun: hit
+iphone-se kunle: hit
+iphone-se adaeze: hit
+iphone-se sammy: hit
+iphone-landscape studio fit {"room":"studio","inside":4,"total":4,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape studio.mic: hit
+iphone-landscape studio.runsheet: hit
+iphone-landscape studio.jacket: hit
+iphone-landscape studio.turntable: hit
+iphone-landscape engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape engineering.bench: hit
+iphone-landscape engineering.rack: hit
+iphone-landscape engineering.ladder: hit
+iphone-landscape office fit {"room":"office","inside":4,"total":4,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape office.ledger: hit
+iphone-landscape office.memo: hit
+iphone-landscape office.basket: hit
+iphone-landscape office.typewriter: hit
+iphone-landscape bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape bandroom.case: hit
+iphone-landscape bandroom.piano: hit
+iphone-landscape bandroom.window: hit
+iphone-landscape ebun: hit
+iphone-landscape kunle: hit
+iphone-landscape adaeze: hit
+iphone-landscape sammy: hit
+duo-outer studio fit {"room":"studio","inside":4,"total":4,"window":[0,466,69.60000228881836,594.4000244140625]}
+duo-outer studio.mic: hit
+duo-outer studio.runsheet: hit
+duo-outer studio.jacket: hit
+duo-outer studio.turntable: hit
+duo-outer engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,466,69.60000228881836,594.4000244140625]}
+duo-outer engineering.bench: hit
+duo-outer engineering.rack: hit
+duo-outer engineering.ladder: hit
+duo-outer office fit {"room":"office","inside":4,"total":4,"window":[0,466,69.60000228881836,594.4000244140625]}
+duo-outer office.ledger: hit
+duo-outer office.memo: hit
+duo-outer office.basket: hit
+duo-outer office.typewriter: hit
+duo-outer bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,466,69.60000228881836,594.4000244140625]}
+duo-outer bandroom.case: hit
+duo-outer bandroom.piano: hit
+duo-outer bandroom.window: hit
+duo-outer ebun: hit
+duo-outer kunle: hit
+duo-outer adaeze: hit
+duo-outer sammy: hit
+duo-outer-landscape studio fit {"room":"studio","inside":4,"total":4,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape studio.mic: hit
+duo-outer-landscape studio.runsheet: hit
+duo-outer-landscape studio.jacket: hit
+duo-outer-landscape studio.turntable: hit
+duo-outer-landscape engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape engineering.bench: hit
+duo-outer-landscape engineering.rack: hit
+duo-outer-landscape engineering.ladder: hit
+duo-outer-landscape office fit {"room":"office","inside":4,"total":4,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape office.ledger: hit
+duo-outer-landscape office.memo: hit
+duo-outer-landscape office.basket: hit
+duo-outer-landscape office.typewriter: hit
+duo-outer-landscape bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape bandroom.case: hit
+duo-outer-landscape bandroom.piano: hit
+duo-outer-landscape bandroom.window: hit
+duo-outer-landscape ebun: hit
+duo-outer-landscape kunle: hit
+duo-outer-landscape adaeze: hit
+duo-outer-landscape sammy: hit
+duo-inner studio fit {"room":"studio","inside":4,"total":4,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner studio.mic: hit
+duo-inner studio.runsheet: hit
+duo-inner studio.jacket: hit
+duo-inner studio.turntable: hit
+duo-inner engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner engineering.bench: hit
+duo-inner engineering.rack: hit
+duo-inner engineering.ladder: hit
+duo-inner office fit {"room":"office","inside":4,"total":4,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner office.ledger: hit
+duo-inner office.memo: hit
+duo-inner office.basket: hit
+duo-inner office.typewriter: hit
+duo-inner bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner bandroom.case: hit
+duo-inner bandroom.piano: hit
+duo-inner bandroom.window: hit
+duo-inner ebun: hit
+duo-inner kunle: hit
+duo-inner adaeze: hit
+duo-inner sammy: hit
+duo-inner-landscape studio fit {"room":"studio","inside":4,"total":4,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape studio.mic: hit
+duo-inner-landscape studio.runsheet: hit
+duo-inner-landscape studio.jacket: hit
+duo-inner-landscape studio.turntable: hit
+duo-inner-landscape engineering fit {"room":"engineering","inside":3,"total":3,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape engineering.bench: hit
+duo-inner-landscape engineering.rack: hit
+duo-inner-landscape engineering.ladder: hit
+duo-inner-landscape office fit {"room":"office","inside":4,"total":4,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape office.ledger: hit
+duo-inner-landscape office.memo: hit
+duo-inner-landscape office.basket: hit
+duo-inner-landscape office.typewriter: hit
+duo-inner-landscape bandroom fit {"room":"bandroom","inside":3,"total":3,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape bandroom.case: hit
+duo-inner-landscape bandroom.piano: hit
+duo-inner-landscape bandroom.window: hit
+duo-inner-landscape ebun: hit
+duo-inner-landscape kunle: hit
+duo-inner-landscape adaeze: hit
+duo-inner-landscape sammy: hit

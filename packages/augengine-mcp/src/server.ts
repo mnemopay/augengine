@@ -33,7 +33,7 @@ import {
 import { SceneRegistry } from "./registry.js";
 import { synthesiseFromPrompt, hashPrompt } from "./scene-synth.js";
 import { exportGodotProject } from "./godot-export.js";
-import { BUILTIN_EFFECT_IDS, BUILTIN_PREDICATE_IDS, BASE_VERBS } from "./grammar.js";
+import { BUILTIN_EFFECT_IDS, BUILTIN_PREDICATE_IDS, BASE_VERBS, VERB_GRAMMAR, grammarFor } from "./grammar.js";
 import { DETECTIVE_TOOLS, DetectiveSessions } from "./detective-tools.js";
 
 export const SERVER_NAME = "augengine";
@@ -99,7 +99,7 @@ export const TOOL_MANIFEST = [
   {
     name: "augengine_attach_persona",
     description:
-      "Attach or replace a Persona component on an entity — traits drive how the entity is prompted when it thinks.",
+      "Attach or update the Persona on an agent-driven character (an entity the scene marks with an agent component) — traits drive how it is prompted when it thinks. Cameras, lights, props and other non-agent entities are refused, and a character's memoryId cannot be re-pointed once the scene has set it.",
     inputSchema: {
       ...obj,
       properties: {
@@ -130,12 +130,22 @@ export const TOOL_MANIFEST = [
   {
     name: "augengine_dispatch_action",
     description:
-      "Dispatch a unified-grammar Action through the scene's ActionDispatcher. Verbs come from the scene's affordance sets and agent permitted-verbs. Built-in preconditions: actor_exists, target_exists, target_in_range. Built-in effects: move_to_target, set_mood, emit_dialogue, set_visible.",
+      "Act as one of the scene's agent-driven characters. The actor must be an entity with an agent component and the verb must be in that agent's permittedVerbs (augengine_describe_scene lists both). Send only verb, actor, target and params: the checks that run (preconditions) and what the verb does (effects) are fixed by the scene's grammar and cannot be chosen or skipped by the caller — a request that includes preconditions, effects or source is rejected.",
     inputSchema: {
       ...obj,
       properties: {
         sceneId: { type: "string" },
-        action: { type: "object", description: "An AugEngine Action: verb, actor, target?, params, preconditions, effects, source." },
+        action: {
+          type: "object",
+          description: "verb (one of the actor's permittedVerbs), actor (an agent-driven entity id), target? (entity id or [x, y, z]), params? (e.g. text for say/talk, mood for emote, range/standoff).",
+          properties: {
+            verb: { type: "string" },
+            actor: { type: "string" },
+            target: { description: "Entity id or [x, y, z] world position." },
+            params: { type: "object" },
+          },
+          required: ["verb", "actor"],
+        },
       },
       required: ["sceneId", "action"],
     },
@@ -179,7 +189,7 @@ export const TOOL_MANIFEST = [
       ...obj,
       properties: {
         sceneId: { type: "string" },
-        outputDir: { type: "string", description: "Directory to write into. Relative paths resolve under the server's export root." },
+        outputDir: { type: "string", description: "Folder to write into, relative to the server's export root and always inside it. Absolute paths, drive letters and '..' are refused." },
         projectName: { type: "string" },
       },
       required: ["sceneId"],
@@ -188,7 +198,7 @@ export const TOOL_MANIFEST = [
   {
     name: "augengine_describe_scene",
     description:
-      "Summarise a scene: entity counts by component, the dispatchable verb set, the registered predicates and effects, and the scene source.",
+      "Summarise a scene: entity counts by component, the agent-driven characters you may act as (with their permitted verbs), the grammar each verb runs under (its fixed preconditions and effects), the registered predicates and effects, and the scene source.",
     inputSchema: {
       ...obj,
       properties: { sceneId: { type: "string" } },
@@ -398,16 +408,35 @@ export class AugEngineMcpServer {
     const entity = handle.scene.get(entityId);
     if (!entity) throw new Error(`unknown entity ${entityId} in ${handle.id}`);
 
+    // Guard rail: an agent may only shape characters the scene has handed to
+    // agents (Tag.Agent). It cannot turn the camera, a light, a prop or the
+    // player's avatar into "its" character by bolting a persona onto it.
+    if (!entity.components[Tag.Agent]) {
+      throw new Error(
+        `entity ${entityId} is not an agent-driven character (it has no agent component); a persona can only be attached to entities the scene marks as agents — see augengine_describe_scene.agents`,
+      );
+    }
+
     const traitsRaw = args.traits;
     if (!Array.isArray(traitsRaw) || traitsRaw.some((t) => typeof t !== "string")) {
       throw new Error("invalid params: traits must be an array of strings");
     }
-    const mood = optionalNumberArg(args, "mood") ?? 0;
+    const existing = entity.components[Tag.Persona];
+    const requestedMemory = typeof args.memoryId === "string" ? args.memoryId : null;
+    // The memoryId is the character's identity (its MnemoPay memory key). The
+    // scene owner sets it; an agent cannot re-point a character at another memory.
+    if (existing?.memoryId && requestedMemory !== null && requestedMemory !== existing.memoryId) {
+      throw new Error(
+        `entity ${entityId} already has memoryId ${existing.memoryId}; the scene owner set it and it cannot be changed through attach_persona`,
+      );
+    }
+    const mood = optionalNumberArg(args, "mood") ?? existing?.mood ?? 0;
     entity.components[Tag.Persona] = {
+      ...existing,
       traits: traitsRaw as string[],
-      voice: typeof args.voice === "string" ? args.voice : null,
-      memoryId: typeof args.memoryId === "string" ? args.memoryId : null,
-      goals: entity.components[Tag.Persona]?.goals ?? [],
+      voice: typeof args.voice === "string" ? args.voice : existing?.voice ?? null,
+      memoryId: existing?.memoryId ?? requestedMemory,
+      goals: existing?.goals ?? [],
       mood: Math.max(-1, Math.min(1, mood)),
     };
     return { ok: true, entityId };
@@ -459,14 +488,51 @@ export class AugEngineMcpServer {
     if (typeof partial.actor !== "string") {
       throw new Error("invalid params: action.actor must be an entity id string");
     }
+    // Guard rail 1: the caller does not get to choose which checks run, what
+    // the verb does, or who it claims to be. Those fields are filled in here
+    // from the scene's grammar; a request that names them is malformed, not
+    // silently corrected, so the agent learns the contract.
+    const forbidden = (["preconditions", "effects", "source"] as const).filter((k) => partial[k] !== undefined);
+    if (forbidden.length > 0) {
+      throw new Error(
+        `invalid params: action.${forbidden.join(", action.")} ${forbidden.length > 1 ? "are" : "is"} decided by the scene's grammar, not the caller — send verb, actor, target and params only`,
+      );
+    }
+    if (partial.params !== undefined && (typeof partial.params !== "object" || partial.params === null || Array.isArray(partial.params))) {
+      throw new Error("invalid params: action.params must be an object");
+    }
+
+    // Guard rail 2: an agent may only act as a character the scene marks as
+    // agent-driven, and only with the verbs the scene granted that character.
+    const actorId = partial.actor as EntityId;
+    const actor = handle.scene.get(actorId);
+    const refuse = (reason: string) => ({ ok: false, appliedEffects: [], reason, sceneId: handle.id });
+    if (!actor) return refuse(`unknown actor ${actorId}`);
+    const agent = actor.components[Tag.Agent];
+    if (!agent) {
+      return refuse(
+        `actor ${actorId} is not an agent-driven character (no agent component); an agent may only act as entities the scene marks as agents — see augengine_describe_scene.agents`,
+      );
+    }
+    if (!agent.permittedVerbs.includes(partial.verb)) {
+      return refuse(
+        `verb "${partial.verb}" is not permitted for ${actorId} (permitted: ${agent.permittedVerbs.length ? agent.permittedVerbs.join(", ") : "none"})`,
+      );
+    }
+
+    const hasTarget = partial.target !== undefined;
+    const grammar = grammarFor(partial.verb, hasTarget);
+    if (grammar.needsTarget && !hasTarget) {
+      return refuse(`verb "${partial.verb}" needs a target (entity id or [x, y, z])`);
+    }
     const action: Action = {
       verb: partial.verb,
-      actor: partial.actor as EntityId,
-      ...(partial.target !== undefined ? { target: partial.target } : {}),
+      actor: actorId,
+      ...(hasTarget ? { target: partial.target } : {}),
       params: partial.params ?? {},
-      preconditions: partial.preconditions ?? [],
-      effects: partial.effects ?? [],
-      source: partial.source ?? { kind: "script", scriptId: "mcp" },
+      preconditions: [...grammar.preconditions],
+      effects: [...grammar.effects],
+      source: { kind: "ai_agent", entity: actorId, promptHash: "mcp" },
     };
     const result = handle.dispatcher.dispatch(action);
     return { ...result, sceneId: handle.id };
@@ -504,20 +570,27 @@ export class AugEngineMcpServer {
 
   private async exportGodot(args: Record<string, unknown>): Promise<unknown> {
     const handle = this.requireScene(args);
-    const { isAbsolute, join } = await import("node:path");
+    if (args.outputDir !== undefined && typeof args.outputDir !== "string") {
+      throw new Error("invalid params: outputDir must be a string");
+    }
     const requested = typeof args.outputDir === "string" ? args.outputDir : `${handle.id}-godot`;
-    const outputDir = isAbsolute(requested) ? requested : join(this.exportRoot, requested);
     const projectName =
       typeof args.projectName === "string" ? args.projectName : `AugEngine ${handle.id}`;
-    // Project-path model urls resolve against the export root.
-    const result = await exportGodotProject(handle.scene.spec, outputDir, projectName, { assetRoot: this.exportRoot });
-    return result;
+    // The export root is the sandbox: outputDir is resolved under it and may
+    // not escape it (no absolute paths, drive letters, "..", or symlinks out);
+    // project-path model urls are read from it and nowhere else. The exporter
+    // enforces both, so the sandbox holds for library callers as well.
+    return exportGodotProject(handle.scene.spec, requested, projectName, {
+      exportRoot: this.exportRoot,
+      assetRoot: this.exportRoot,
+    });
   }
 
   private describeScene(args: Record<string, unknown>): unknown {
     const handle = this.requireScene(args);
     const byComponent: Record<string, number> = {};
     const verbs = new Set<string>(BASE_VERBS);
+    const agents: { entityId: EntityId; name: string; permittedVerbs: string[] }[] = [];
     for (const entity of handle.scene) {
       for (const tag of Object.keys(entity.components)) {
         byComponent[tag] = (byComponent[tag] ?? 0) + 1;
@@ -525,7 +598,29 @@ export class AugEngineMcpServer {
       const affordances = entity.components[Tag.AffordanceSet];
       if (affordances) for (const v of affordances.affordances) verbs.add(v);
       const agent = entity.components[Tag.Agent];
-      if (agent) for (const v of agent.permittedVerbs) verbs.add(v);
+      if (agent) {
+        for (const v of agent.permittedVerbs) verbs.add(v);
+        agents.push({ entityId: entity.id, name: entity.name, permittedVerbs: [...agent.permittedVerbs] });
+      }
+    }
+    // Every verb's fixed grammar, so the agent can see which checks will run
+    // and what each verb does — without being able to change either.
+    const grammar: Record<string, { preconditions: string[]; effects: string[]; needsTarget: boolean; withTarget?: string[] }> = {};
+    for (const verb of Array.from(verbs).sort()) {
+      const known = (VERB_GRAMMAR as Record<string, (typeof VERB_GRAMMAR)[keyof typeof VERB_GRAMMAR] | undefined>)[verb];
+      if (known) {
+        grammar[verb] = { preconditions: [...known.preconditions], effects: [...known.effects], needsTarget: known.needsTarget };
+      } else {
+        // Scene-declared verb: the default grammar, plus the checks added when a target is named.
+        const bare = grammarFor(verb, false);
+        const targeted = grammarFor(verb, true);
+        grammar[verb] = {
+          preconditions: [...bare.preconditions],
+          effects: [...bare.effects],
+          needsTarget: false,
+          withTarget: targeted.preconditions.filter((p) => !bare.preconditions.includes(p)),
+        };
+      }
     }
     return {
       sceneId: handle.id,
@@ -533,7 +628,10 @@ export class AugEngineMcpServer {
       source: handle.scene.spec.source,
       entityCount: handle.scene.size(),
       byComponent,
+      /** Characters an agent may act as (augengine_dispatch_action.actor), with the verbs each is allowed. */
+      agents,
       verbs: Array.from(verbs).sort(),
+      grammar,
       predicates: [...BUILTIN_PREDICATE_IDS],
       effects: [...BUILTIN_EFFECT_IDS],
     };

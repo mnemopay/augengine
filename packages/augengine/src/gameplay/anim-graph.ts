@@ -693,6 +693,33 @@ export class AnimGraph {
     this.beginTransition(st, duration);
   }
 
+  /**
+   * Put the current state's playhead at `seconds` of clip time (clip states; for a blend state,
+   * `seconds` is read as normalised cycles). No events fire. Lets a caller drive a clip by its
+   * own clock - e.g. a gameplay-timed strike with a remapped anticipation / hold / recovery -
+   * by giving the state `speed: 0` and seeking before each `update`. Opt-in: graphs that never
+   * call it behave exactly as before.
+   */
+  seek(seconds: number): void {
+    const p = this.current;
+    const m = p.state.motion;
+    if (m.kind === "clip") {
+      const t = m.loop ? seconds : Math.min(Math.max(0, seconds), m.clip.duration);
+      p.time = t;
+      p.norm = t / m.clip.duration;
+    } else {
+      p.norm = Math.max(0, seconds);
+    }
+    p.fresh = false;
+  }
+
+  /** Clip length (s) of a state's clip, or of the first child of a blend state. */
+  stateDuration(name: string): number {
+    const st = this.byName.get(name);
+    if (!st) throw new Error(`AnimGraph: unknown state "${name}"`);
+    return st.motion.kind === "clip" ? st.motion.clip.duration : st.motion.children[0]!.duration;
+  }
+
   /** Play a clip on a layer (one-shot unless loop). Additive layers use the clip's first frame as reference. */
   playLayer(layer: string, clip: string, opts: PlayLayerOptions = {}): void {
     const l = this.layers.find((x) => x.spec.name === layer);

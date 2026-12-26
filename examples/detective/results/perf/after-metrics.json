@@ -1,0 +1,210 @@
+{
+  "label": "after",
+  "query": "quality=high",
+  "at": "2026-12-05T19:07:36.625Z",
+  "canvas": {
+    "w": 1320,
+    "h": 2868,
+    "dpr": 3,
+    "renderer": {
+      "drawCalls": 146,
+      "instancedDraws": 3,
+      "instancedEntities": 386,
+      "entitiesDrawn": 529,
+      "triangles": 356641
+    },
+    "quality": {
+      "taa": true,
+      "renderScale": 0.85,
+      "ao": true,
+      "internalWidth": 1122,
+      "internalHeight": 2438
+    },
+    "tier": {
+      "setting": "high",
+      "tier": "high",
+      "reason": "forced by ?quality",
+      "verdict": null,
+      "settings": {
+        "pixelRatio": 3,
+        "renderScale": 0.85,
+        "ao": true,
+        "shadows": "soft"
+      }
+    }
+  },
+  "drawing": {
+    "frames": 600,
+    "seconds": 40.48,
+    "bytesPerFrame": 47985,
+    "kbPerSecond": 693,
+    "heapDrops": 45,
+    "frameMedianMs": 66.7,
+    "frameP95Ms": 100,
+    "longFrames": 592,
+    "drawn": 600,
+    "skipped": 0,
+    "heapStartMB": 36.31,
+    "heapEndMB": 36.67,
+    "minorGcs": 27,
+    "majorGcs": 20,
+    "gcMs": 119,
+    "maxGcPauseMs": 10.4,
+    "framesPerMinorGc": 22.2,
+    "secondsPerMinorGc": 1.5
+  },
+  "drawingSample": {
+    "frames": 300,
+    "sampledKbPerFrame": 28.4,
+    "top": [
+      {
+        "fn": "render renderer.js:2327",
+        "kbPerFrame": 12
+      },
+      {
+        "fn": "writeMaterialParams renderer.js:3658",
+        "kbPerFrame": 10.2
+      },
+      {
+        "fn": "pushInstancedDraw renderer.js:1029",
+        "kbPerFrame": 1.3
+      },
+      {
+        "fn": "random :0 <- noiseBuffer audio.ts:43",
+        "kbPerFrame": 1.1
+      },
+      {
+        "fn": "(anonymous) post-processing.js:779",
+        "kbPerFrame": 0.8
+      },
+      {
+        "fn": "resolve temporal.js:577",
+        "kbPerFrame": 0.6
+      },
+      {
+        "fn": "collectSceneLightsInto lights.js:167",
+        "kbPerFrame": 0.4
+      },
+      {
+        "fn": "packFrameLights lights.js:336",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "runBloom post-processing.js:747",
+        "kbPerFrame": 0.2
+      },
+      {
+        "fn": "fitDirectionalShadow lights.js:430",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "lookUniforms post-processing.js:705",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "normalize lights.js:30",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "m4LookAt math.js:398",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "Promise :0 <- (root)",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "v3Normalize math.js:59",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "readoutInfo main.ts:473",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "add :0 <- render renderer.js:2327",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "jitterToUv temporal.js:72",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "hypot :0 <- collectSceneLightsInto lights.js:167",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "text mobile.js:464",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "computeCamera renderer.js:3266",
+        "kbPerFrame": 0.1
+      },
+      {
+        "fn": "subarray :0 <- computeCamera renderer.js:3266",
+        "kbPerFrame": 0
+      },
+      {
+        "fn": "scaledSize temporal.js:83",
+        "kbPerFrame": 0
+      },
+      {
+        "fn": "(IDLE_EXTERNAL) :0 <- (root)",
+        "kbPerFrame": 0
+      },
+      {
+        "fn": "taaJitter temporal.js:54",
+        "kbPerFrame": 0
+      }
+    ]
+  },
+  "errors": [],
+  "idle": {
+    "frames": 300,
+    "seconds": 7.63,
+    "bytesPerFrame": 14413,
+    "kbPerSecond": 551,
+    "heapDrops": 7,
+    "frameMedianMs": 16.7,
+    "frameP95Ms": 83.4,
+    "longFrames": 45,
+    "drawn": 49,
+    "skipped": 251,
+    "heapStartMB": 36.55,
+    "heapEndMB": 36.77,
+    "minorGcs": 5,
+    "majorGcs": 2,
+    "gcMs": 27,
+    "maxGcPauseMs": 8.16,
+    "framesPerMinorGc": 60,
+    "secondsPerMinorGc": 1.53
+  },
+  "idleErrors": [],
+  "shotErrors": [],
+  "tiers": {
+    "high": [],
+    "medium": [],
+    "low": []
+  },
+  "readoutErrors": [],
+  "pacer": {
+    "idleBefore": {
+      "rendered": 68,
+      "skipped": 600,
+      "idle": true
+    },
+    "after": {
+      "rendered": 122,
+      "skipped": 908,
+      "idle": true
+    },
+    "diff": {
+      "maxChannelDiff": 188,
+      "pixelsOver2": 99667,
+      "pixelsOver8": 13218,
+      "pixels": 3785760
+    },
+    "errors": []
+  }
+}

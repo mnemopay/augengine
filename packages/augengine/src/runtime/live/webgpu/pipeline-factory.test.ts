@@ -133,9 +133,11 @@ describe("Character Proof Room - PBR base-color texture path", () => {
     expect(src).toContain("@group(3) @binding(2) var t_metallic_roughness");
     expect(src).toContain("@group(3) @binding(3) var t_normal");
     expect(src).toContain("out.uv = in.uv");
-    expect(src).toContain("let baseSample = textureSample(t_base_color, s_pbr, in.uv);");
+    // UVs pass through the material's tiling factor (params.w, emissive.a; 0 = untiled) before any sample.
+    expect(src).toContain("let uv = in.uv * vec2<f32>(select(1.0, u_draw.params.w, u_draw.params.w > 0.0), select(1.0, u_draw.emissive.a, u_draw.emissive.a > 0.0));");
+    expect(src).toContain("let baseSample = textureSample(t_base_color, s_pbr, uv);");
     expect(src).toContain("\" * baseSample.rgb\"");
-    expect(src).toContain("textureSample(t_metallic_roughness, s_pbr, in.uv).b");
+    expect(src).toContain("textureSample(t_metallic_roughness, s_pbr, uv).b");
     expect(src).toContain("augengine_sample_normal");
   });
 

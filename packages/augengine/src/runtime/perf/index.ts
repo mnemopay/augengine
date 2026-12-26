@@ -25,6 +25,35 @@ export {
 } from "./timestamp-queries.js";
 
 export {
+  FrameTimeWindow,
+  PerfReadout,
+  QualityGovernor,
+  QualityController,
+  FramePacer,
+  sceneSignature,
+  readDeviceSignals,
+  initialTier,
+  lowerTier,
+  isQualitySetting,
+  loadQualityPrefs,
+  saveQualityPrefs,
+  QUALITY_TIERS,
+  LONG_FRAME_MS,
+  AUTO_TIER_TTL_MS,
+  type FrameWindowStats,
+  type QualityTier,
+  type QualitySetting,
+  type QualityPrefs,
+  type DeviceSignals,
+  type GovernorOptions,
+  type GovernorVerdict,
+  type QualityControllerOptions,
+  type PerfReadoutInfo,
+  type PerfReadoutOptions,
+  type FramePacerOptions,
+} from "./mobile.js";
+
+export {
   mountFrameBudgetHud,
   formatHud,
   type HudHandle,

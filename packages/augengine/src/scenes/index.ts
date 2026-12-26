@@ -21,3 +21,5 @@ export {
   type LedgerfallBeat,
   type LedgerfallBeatId,
 } from "./ledgerfall.js";
+
+export { StageKit, bakeGeometry, marketStall, bulbString, crateStack, puddle, neonSign, WetReflections, steamSpec, bakeSignAtlas, bakeTexturedBatch, flatCard, type BakeTarget, type TexturedBakeTarget, type AtlasSign, type KitBoxOpts, type StallOptions, type GoodsKind, type WetSource, type BatchSource, type BatchPlacement } from "./night-market.js";

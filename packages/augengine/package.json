@@ -1,6 +1,6 @@
 {
   "name": "@mnemopay/augengine",
-  "version": "0.4.1-alpha.0",
+  "version": "0.5.0-alpha.0",
   "description": "Browser-native game runtime — single scene graph, dual renderer (live WebGPU + frame-deterministic WebGPU+WebCodecs), AI-native by design. Substrate behind the AugEngine flagship vertical slice. Built on browser primitives only — no Three.js, no Remotion, no Babylon as runtime deps. See https://augengine.com/brief for the production direction.",
   "license": "Apache-2.0",
   "author": "Jeremiah Omiagbo (Blackpig Films LLC)",
@@ -119,6 +119,14 @@
     "./gameplay": {
       "types": "./dist/gameplay/index.d.ts",
       "import": "./dist/gameplay/index.js"
+    },
+    "./melee": {
+      "types": "./dist/melee/index.d.ts",
+      "import": "./dist/melee/index.js"
+    },
+    "./persistence": {
+      "types": "./dist/persistence/index.d.ts",
+      "import": "./dist/persistence/index.js"
     }
   },
   "scripts": {

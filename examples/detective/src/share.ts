@@ -11,6 +11,21 @@ export interface ShareStats {
   cluesTotal: number;
   liesCracked: number;
   liesTotal: number;
+  hintsUsed?: number;
+}
+
+/** Where shared links point. Never a capacitor:// or file:// address. */
+export const PUBLIC_GAME_URL = "https://augengine.com/detective/";
+
+/**
+ * The link to put in a share: this page when it is served over http(s) in a
+ * browser, otherwise (inside the iPhone app, origin capacitor://localhost) the
+ * public web build.
+ */
+export function shareUrl(caseId: string, loc: { protocol: string; origin: string }, base: string, native: boolean): string {
+  const web = !native && (loc.protocol === "https:" || loc.protocol === "http:");
+  const root = web ? `${loc.origin}${base.endsWith("/") ? base : `${base}/`}` : PUBLIC_GAME_URL;
+  return `${root}?case=${encodeURIComponent(caseId)}`;
 }
 
 export function verdictLabel(v: ShareVerdict): string {
@@ -21,8 +36,8 @@ export function verdictLabel(v: ShareVerdict): string {
 export function shareText(o: { title: string; verdict: ShareVerdict; stats: ShareStats; url: string }): string {
   const s = o.stats;
   return (
-    `${o.title} (an AugEngine detective case): ${verdictLabel(o.verdict).toLowerCase()}. ` +
-    `${s.cluesFound}/${s.cluesTotal} clues, ${s.liesCracked}/${s.liesTotal} lies cracked, ${s.turns} moves. ` +
+    `Midnight Casebook, ${o.title}: ${verdictLabel(o.verdict).toLowerCase()}. ` +
+    `${s.cluesFound}/${s.cluesTotal} clues, ${s.liesCracked}/${s.liesTotal} lies cracked, ${s.turns} moves${s.hintsUsed ? `, ${s.hintsUsed} hint${s.hintsUsed === 1 ? "" : "s"}` : ", no hints"}. ` +
     `Can you do better? ${o.url}`
   );
 }
@@ -93,7 +108,7 @@ export async function drawShareCard(o: {
   const gold = "#d9a441";
   ctx.fillStyle = "#a59e90";
   ctx.font = "26px Georgia, 'Times New Roman', serif";
-  ctx.fillText("AN AUGENGINE DETECTIVE CASE", x, 110);
+  ctx.fillText("A MIDNIGHT CASEBOOK MYSTERY", x, 110);
   ctx.fillStyle = gold;
   ctx.font = "bold 64px Georgia, 'Times New Roman', serif";
   ctx.fillText(o.title, x, 185);
@@ -108,7 +123,7 @@ export async function drawShareCard(o: {
   const s = o.stats;
   ctx.fillText(`${s.cluesFound} of ${s.cluesTotal} clues found`, x, 412);
   ctx.fillText(`${s.liesCracked} of ${s.liesTotal} lies cracked`, x, 456);
-  ctx.fillText(`${s.turns} moves`, x, 500);
+  ctx.fillText(`${s.turns} moves · ${s.hintsUsed ?? 0} hint${s.hintsUsed === 1 ? "" : "s"}`, x, 500);
   ctx.fillStyle = "#a59e90";
   ctx.font = "24px Georgia, 'Times New Roman', serif";
   ctx.fillText(o.footer, x, 562);

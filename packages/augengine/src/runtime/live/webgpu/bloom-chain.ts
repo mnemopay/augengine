@@ -32,7 +32,13 @@ struct U { srcTexel: vec2<f32>, outTexel: vec2<f32>, karis: f32, _p: f32, _q: ve
 @group(0) @binding(1) var s_lin: sampler;
 @group(0) @binding(2) var<uniform> u: U;
 ${FULLSCREEN}
-fn tap(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(t_src, s_lin, uv, 0.0).rgb; }
+// A single non-finite HDR texel (an fp16 overflow or a NaN from any pass) would otherwise spread
+// through the 13-tap filter and the Karis weight (Inf luma -> 0 weight -> 0/0) into a NaN block that
+// the composite draws as a solid black rectangle. Checked on the bits: WGSL compilers may fold
+// x != x away, so a float comparison is not a reliable NaN test.
+fn finite1(x: f32) -> f32 { return select(x, 0.0, (bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u); }
+fn clean(c: vec3<f32>) -> vec3<f32> { return clamp(vec3<f32>(finite1(c.r), finite1(c.g), finite1(c.b)), vec3<f32>(0.0), vec3<f32>(60000.0)); }
+fn tap(uv: vec2<f32>) -> vec3<f32> { return clean(textureSampleLevel(t_src, s_lin, uv, 0.0).rgb); }
 fn kw(c: vec3<f32>) -> f32 { return 1.0 / (1.0 + dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))); }
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
@@ -103,6 +109,9 @@ export class PhysicalBloomChain {
   private upBgs: GPUBindGroup[] = [];
   private boundSource: GPUTextureView | null = null;
   private sourceSize = { width: 0, height: 0 };
+  /** Pass descriptors per level, built with the levels and reused every frame. */
+  private downDescs: GPURenderPassDescriptor[] = [];
+  private upDescs: GPURenderPassDescriptor[] = [];
   sizes: Array<{ width: number; height: number }> = [];
 
   constructor(device: GPUDevice) {
@@ -160,6 +169,14 @@ export class PhysicalBloomChain {
     }
     this.boundSource = null;
     this.sourceSize = { width: 0, height: 0 };
+    this.downDescs = this.views.map((view, i) => ({
+      label: `bloom-down-${i}`,
+      colorAttachments: [{ view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
+    }));
+    this.upDescs = this.views.map((view, i) => ({
+      label: `bloom-up-${i}`,
+      colorAttachments: [{ view, loadOp: "load", storeOp: "store" }],
+    }));
   }
 
   private rebuildBindGroups(source: GPUTextureView): void {
@@ -194,23 +211,21 @@ export class PhysicalBloomChain {
       this.device.queue.writeBuffer(this.downU[0]!, 0, new Float32Array([1 / sw, 1 / sh, 1 / s0.width, 1 / s0.height, 1, 0, 0, 0]));
       this.sourceSize = { width: sw, height: sh };
     }
+    // Persistent descriptors (WebGPU copies them at the call); only level 0
+    // carries the optional timestamp writes.
     for (let i = 0; i < n; i++) {
-      const pass = encoder.beginRenderPass({
-        label: `bloom-down-${i}`,
-        colorAttachments: [{ view: this.views[i]!, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
-        ...(i === 0 && begin ? { timestampWrites: begin } : {}),
-      });
+      const desc = this.downDescs[i]!;
+      if (i === 0) (desc as { timestampWrites?: GPURenderPassTimestampWrites | undefined }).timestampWrites = begin;
+      const pass = encoder.beginRenderPass(desc);
       pass.setPipeline(this.down);
       pass.setBindGroup(0, this.downBgs[i]!);
       pass.draw(3);
       pass.end();
     }
     for (let i = n - 2; i >= 0; i--) {
-      const pass = encoder.beginRenderPass({
-        label: `bloom-up-${i}`,
-        colorAttachments: [{ view: this.views[i]!, loadOp: "load", storeOp: "store" }],
-        ...(i === 0 && end ? { timestampWrites: end } : {}),
-      });
+      const desc = this.upDescs[i]!;
+      if (i === 0) (desc as { timestampWrites?: GPURenderPassTimestampWrites | undefined }).timestampWrites = end;
+      const pass = encoder.beginRenderPass(desc);
       pass.setPipeline(this.up);
       pass.setBindGroup(0, this.upBgs[i]!);
       pass.draw(3);
@@ -226,6 +241,8 @@ export class PhysicalBloomChain {
     this.views = [];
     this.downU = [];
     this.upU = [];
+    this.downDescs = [];
+    this.upDescs = [];
   }
 
   destroy(): void {

@@ -14,6 +14,7 @@
  */
 
 import { PhysicalBloomChain } from "./bloom-chain.js";
+import { STYLE_UNIFORM_FLOATS, packStyleUniform, spliceWgsl, styleFeatureMask, styleFeatures, styleWgsl, stylizePostActive, type ResolvedStylize, type StyleFeatures } from "./stylize.js";
 
 export interface PostPassDescriptor {
   /** Stable name used for telemetry + debugging. */
@@ -66,10 +67,14 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
   return vec4<f32>(pos[i], 0.0, 1.0);
 }
 
+// Non-finite texels (fp16 overflow, NaN) must not enter the blur: see bloom-chain.ts.
+fn finite1(x: f32) -> f32 { return select(x, 0.0, (bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u); }
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
   let uv = frag.xy * u.outTexel;
-  let c = textureSample(t_input, t_sampler, uv);
+  let raw = textureSample(t_input, t_sampler, uv);
+  let c = vec4<f32>(clamp(vec3<f32>(finite1(raw.r), finite1(raw.g), finite1(raw.b)), vec3<f32>(0.0), vec3<f32>(60000.0)), 1.0);
   let lum = dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
   // Soft-knee threshold curve (Karis 2013).
   let soft = clamp(lum - u.threshold + u.knee, 0.0, 2.0 * u.knee);
@@ -398,6 +403,60 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
   },
 };
 
+/**
+ * COMPOSITE_TONEMAP_PASS with stylization spliced in (stylize.ts): the grade
+ * LUT, the ink edge detect over the scene depth and the halftone screen run
+ * on the display colour, before film grain. Only used while a style is on;
+ * the default composite pass is untouched.
+ */
+export function stylizedCompositeShader(f: StyleFeatures = { grade: true, ink: true, halftone: true }): string {
+  return spliceWgsl(COMPOSITE_TONEMAP_PASS.shader, [
+    {
+      anchor: "@group(0) @binding(3) var<uniform> u: Uniforms;\n",
+      after: styleWgsl({ lutBinding: 4, depthBinding: 5, uniformBinding: 6, depth: "t_style_depth", sampler: "t_sampler" }, f),
+    },
+    {
+      anchor: "  if (u.grain > 0.0) { outc = fx_grain(outc, frag.xy, u.frame, u.grain); }\n",
+      // The scene alpha is 1 except under translucent particles (their coverage, see particle-pass).
+      before: f.ink
+        ? "  let styleCover = clamp(textureSampleLevel(t_scene, t_sampler, uv, 0.0).a, 0.0, 1.0);\n  outc = style_apply(outc, frag.xy, style_ink_at(vec2<i32>(floor(frag.xy * u_style.dims.z))) * styleCover * styleCover);\n"
+        : "  outc = style_apply(outc, frag.xy, 0.0);\n",
+    },
+  ]);
+}
+
+/**
+ * The composite with chromatic aberration and a vignette spliced in (setLook({
+ * chromaticAberration, vignette })), for the default or a stylized composite.
+ * The spare uniform slot (`_p`) carries them: x = aberration in output px at the
+ * frame edge, y = vignette 0-1. Only built and used while either is above 0, so
+ * the default composite stays exactly as it was.
+ */
+export function impactCompositeShader(base: string = COMPOSITE_TONEMAP_PASS.shader): string {
+  const pairs: Array<[string, string]> = [
+    ["  let scene = textureSample(t_scene, t_sampler, uv).rgb;\n", `  var scene = textureSample(t_scene, t_sampler, uv).rgb;
+  // Chromatic aberration: red and blue sampled outward / inward along the radius.
+  if (u._p.x > 0.0) {
+    let ca = (uv - vec2<f32>(0.5)) * (u._p.x * 2.0) * u.outTexel;
+    scene = vec3<f32>(textureSample(t_scene, t_sampler, uv + ca).r, scene.g, textureSample(t_scene, t_sampler, uv - ca).b);
+  }
+`],
+    ["  if (u.grain > 0.0) { outc = fx_grain(outc, frag.xy, u.frame, u.grain); }\n", `  // Vignette.
+  if (u._p.y > 0.0) {
+    let vq = uv - vec2<f32>(0.5);
+    outc = outc * (1.0 - u._p.y * smoothstep(0.15, 1.0, dot(vq, vq) * 2.0));
+  }
+  if (u.grain > 0.0) { outc = fx_grain(outc, frag.xy, u.frame, u.grain); }
+`],
+  ];
+  let out = base;
+  for (const [a, b] of pairs) {
+    if (!out.includes(a)) throw new Error(`impactCompositeShader: anchor missing: ${a.trim()}`);
+    out = out.replace(a, b);
+  }
+  return out;
+}
+
 export type BloomMode = "threshold" | "physical";
 
 export type Tonemapper = "aces" | "neutral" | "agx";
@@ -466,12 +525,12 @@ export class WebGpuPostPass {
   uniformBuffer?: GPUBuffer;
   bindGroup: GPUBindGroup | null = null;
   descriptor: PostPassDescriptor;
-  private inputLayoutType: "single" | "composite" | "fxaa";
+  private inputLayoutType: "single" | "composite" | "fxaa" | "stylized";
 
   constructor(
     device: GPUDevice,
     descriptor: PostPassDescriptor,
-    inputLayoutType: "single" | "composite" | "fxaa",
+    inputLayoutType: "single" | "composite" | "fxaa" | "stylized",
     targetFormat: GPUTextureFormat,
     uniformSize?: number
   ) {
@@ -500,6 +559,17 @@ export class WebGpuPostPass {
       entries = [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      ];
+    } else if (inputLayoutType === "stylized") {
+      // The composite's four bindings, then the grade LUT, the scene depth and the style uniform.
+      entries = [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: "3d" } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
       ];
     }
 
@@ -603,6 +673,22 @@ export class PostProcessingRunner {
   /** Bloom composite + tonemap in one pass (see COMPOSITE_TONEMAP_PASS). */
   compositeTonemapPass: WebGpuPostPass | null = null;
   fxaaPass: WebGpuPostPass | null = null;
+  /** Composite with chromatic aberration / vignette (impactCompositeShader), built on first use. */
+  private impactPass: WebGpuPostPass | null = null;
+  /** The style features last passed to setStyle (so the impact toggle can re-pick the stylized pass). */
+  private styleArgs: { f: StyleFeatures } | null = null;
+  /** Stylized composite for the current feature set (stylizedCompositeShader), built on first use. */
+  private stylePass: WebGpuPostPass | null = null;
+  /** One compiled stylized composite per feature set (styleFeatureMask). */
+  private stylePasses = new Map<number, WebGpuPostPass>();
+  private style: ResolvedStylize | null = null;
+  private styleBuf: GPUBuffer | null = null;
+  private styleScratch = new Float32Array(STYLE_UNIFORM_FLOATS);
+  private styleLutView: GPUTextureView | null = null;
+  private styleNoDepthView: GPUTextureView | null = null;
+  /** Depth view the stylized bind group was built with, and the bind group. */
+  private styleBoundDepth: GPUTextureView | null = null;
+  private styleBindGroup: GPUBindGroup | null = null;
 
   width = 0;
   height = 0;
@@ -661,6 +747,14 @@ export class PostProcessingRunner {
   lensDirt = 0;
   /** Film grain amount (0 = off, the default). */
   filmGrain = 0;
+  /** True while chromatic aberration or the vignette is on (the impact composite variant runs). */
+  get impactOn(): boolean {
+    return this.chromaticAberration > 0 || this.vignette > 0;
+  }
+  /** Chromatic aberration in output pixels at the frame edge (0 = off, the default; composite path only, not the TAA resolve). */
+  chromaticAberration = 0;
+  /** Vignette darkening at the corners, 0-1 (0 = off, the default; composite path only). */
+  vignette = 0;
   /** Set by the renderer while natural light is on (forces physical bloom). */
   forceBloomMode: BloomMode | null = null;
 
@@ -683,7 +777,13 @@ export class PostProcessingRunner {
     bloomStrength: number;
     lensDirt: number;
     filmGrain: number;
+    chromaticAberration: number;
+    vignette: number;
   }>): void {
+    const impactWas = this.impactOn;
+    if (look.chromaticAberration !== undefined && Number.isFinite(look.chromaticAberration)) this.chromaticAberration = Math.max(0, look.chromaticAberration);
+    if (look.vignette !== undefined && Number.isFinite(look.vignette)) this.vignette = Math.min(1, Math.max(0, look.vignette));
+    if (impactWas !== this.impactOn && this.styleArgs) this.pickStylePass();
     if (look.bloomMode !== undefined) this.bloomMode = look.bloomMode;
     if (look.bloomStrength !== undefined && Number.isFinite(look.bloomStrength)) this.bloomStrength = Math.min(1, Math.max(0, look.bloomStrength));
     if (look.lensDirt !== undefined && Number.isFinite(look.lensDirt)) this.lensDirt = Math.max(0, look.lensDirt);
@@ -783,6 +883,92 @@ export class PostProcessingRunner {
       this.sampler
     );
     this.fxaaPass!.updateBindGroup(this.device, [this.ldrView], this.sampler);
+    this.impactPass?.updateBindGroup(this.device, [this.hdrTexture.createView(), this.bloomViewA], this.sampler);
+    this.styleBindGroup = null;
+  }
+
+  /** The impact composite (built and bound on first use). */
+  private impactComposite(): WebGpuPostPass | null {
+    if (!this.impactPass) {
+      this.impactPass = new WebGpuPostPass(this.device, { name: "composite-tonemap-impact", shader: impactCompositeShader(), uniforms: COMPOSITE_TONEMAP_PASS.uniforms! }, "composite", this.format);
+      if (this.hdrTexture && this.bloomViewA) this.impactPass.updateBindGroup(this.device, [this.hdrTexture.createView(), this.bloomViewA], this.sampler);
+    }
+    return this.impactPass.bindGroup ? this.impactPass : null;
+  }
+
+  /**
+   * Stylization for the composite (stylize.ts): null turns it off and the
+   * composite runs exactly as before. `lutView` is the grade LUT (a 1-texel
+   * stand-in when there is no grade) and `noDepthView` a 1x1 depth texture
+   * bound when ink cannot run (4x MSAA has no sampleable depth).
+   */
+  setStyle(style: ResolvedStylize | null, lutView: GPUTextureView | null, noDepthView: GPUTextureView | null, inkAvailable = true): void {
+    this.style = stylizePostActive(style) ? style : null;
+    if (!this.style) { this.styleArgs = null; return; }
+    this.styleArgs = { f: styleFeatures(this.style, inkAvailable) };
+    this.pickStylePass();
+    this.styleBuf ??= this.device.createBuffer({ label: "post-style-uniform", size: STYLE_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    // A new style always uploads its uniform on the next frame.
+    this.styleScratch.fill(Number.NaN);
+    if (lutView !== this.styleLutView || noDepthView !== this.styleNoDepthView) this.styleBindGroup = null;
+    this.styleLutView = lutView;
+    this.styleNoDepthView = noDepthView;
+  }
+
+  /** The stylized pass for the current features (+ the impact splice while it is on). */
+  private pickStylePass(): void {
+    if (!this.styleArgs) return;
+    const f = this.styleArgs.f;
+    const impact = this.impactOn;
+    const mask = styleFeatureMask(f) + (impact ? 1024 : 0);
+    let pass = this.stylePasses.get(mask);
+    if (!pass) {
+      const shader = impact ? impactCompositeShader(stylizedCompositeShader(f)) : stylizedCompositeShader(f);
+      pass = new WebGpuPostPass(this.device, { name: `composite-tonemap-stylized-${mask}`, shader, uniforms: COMPOSITE_TONEMAP_PASS.uniforms! }, "stylized", this.format);
+      this.stylePasses.set(mask, pass);
+    }
+    if (pass !== this.stylePass) this.styleBindGroup = null;
+    this.stylePass = pass;
+  }
+
+  /** True while the stylized composite replaces the default one. */
+  get styleActive(): boolean {
+    return this.style !== null;
+  }
+
+  /**
+   * Per-frame style values (projection, depth size). `depth` is the main
+   * pass's single-sample depth view, or null when ink cannot read it. Writes
+   * the uniform only when a value changed; no allocation.
+   */
+  styleFrame(depth: GPUTextureView | null, p10: number, p14: number, p5: number): void {
+    if (!this.style || !this.styleBuf) return;
+    const view = depth ?? this.styleNoDepthView;
+    if (view !== this.styleBoundDepth) this.styleBindGroup = null;
+    this.styleBoundDepth = view;
+    const ratio = this.width > 0 ? this.sceneWidth / this.width : 1;
+    if (packStyleUniform(this.styleScratch, this.style, depth ? this.sceneWidth : 1, depth ? this.sceneHeight : 1, ratio, p10, p14, p5, depth !== null)) {
+      this.device.queue.writeBuffer(this.styleBuf, 0, this.styleScratch as unknown as BufferSource);
+    }
+  }
+
+  private styledBindGroup(): GPUBindGroup | null {
+    if (this.styleBindGroup) return this.styleBindGroup;
+    if (!this.stylePass || !this.styleBuf || !this.hdrView || !this.bloomViewA || !this.styleLutView || !this.styleBoundDepth) return null;
+    this.styleBindGroup = this.device.createBindGroup({
+      label: "post-bindgroup-composite-stylized",
+      layout: this.stylePass.pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.hdrView },
+        { binding: 1, resource: this.bloomViewA },
+        { binding: 2, resource: this.sampler },
+        { binding: 3, resource: { buffer: this.stylePass.uniformBuffer! } },
+        { binding: 4, resource: this.styleLutView },
+        { binding: 5, resource: this.styleBoundDepth },
+        { binding: 6, resource: { buffer: this.styleBuf } },
+      ],
+    });
+    return this.styleBindGroup;
   }
 
   /** Half-res bloom result after runBloom() (null before the first resize). */
@@ -816,7 +1002,7 @@ export class PostProcessingRunner {
     t[1] = this.exposure; t[2] = this.tonemapSaturation; t[3] = TONEMAPPER_MODE[this.tonemapper];
     t[4] = this.contrast; t[5] = this.vibrance; t[6] = this.lift; t[7] = physical ? 1 : 0;
     t[8] = 1 / this.width; t[9] = 1 / this.height; t[10] = this.filmGrain; t[11] = this.fxFrame++ % 1024;
-    t[12] = this.lensDirt; t[13] = this.chainBloom.levelCount; t[14] = 0; t[15] = 0;
+    t[12] = this.lensDirt; t[13] = this.chainBloom.levelCount; t[14] = this.chromaticAberration; t[15] = this.vignette;
   }
 
   /**
@@ -879,7 +1065,12 @@ export class PostProcessingRunner {
   ): void {
     if (!this.hdrTexture || !this.bloomTexA || !this.bloomTexB || !this.ldrTexture) return;
     if (!this.bloomViewA || !this.bloomViewB || !this.ldrView) return;
-    const compositeBG = this.compositeTonemapPass!.bindGroup!;
+    // A style on: the stylized composite (same uniforms, plus LUT, depth, style) replaces the default one.
+    const styledBG = this.style ? this.styledBindGroup() : null;
+    const impact = !styledBG && this.impactOn ? this.impactComposite() : null;
+    const basePass = impact ?? this.compositeTonemapPass!;
+    const ctPass = styledBG ? this.stylePass! : basePass;
+    const compositeBG = styledBG ?? basePass.bindGroup!;
     const extractBG = this.extractPass!.bindGroup!;
     const outTexelX = 1 / this.width;
     const outTexelY = 1 / this.height;
@@ -893,7 +1084,7 @@ export class PostProcessingRunner {
       const tone = this.compositeTonemapUniforms;
       this.fillComposite(tone, false);
       void outTexelX; void outTexelY;
-      this.compositeTonemapPass!.writeUniforms(this.device, tone);
+      ctPass.writeUniforms(this.device, tone);
       const toneDesc: GPURenderPassDescriptor = {
         label: "post-pass-tonemap",
         colorAttachments: [{
@@ -905,7 +1096,7 @@ export class PostProcessingRunner {
       };
       if (endTimestampWrites) toneDesc.timestampWrites = endTimestampWrites;
       const tonePass = encoder.beginRenderPass(toneDesc);
-      tonePass.setPipeline(this.compositeTonemapPass!.pipeline);
+      tonePass.setPipeline(ctPass.pipeline);
       tonePass.setBindGroup(0, compositeBG);
       tonePass.draw(3);
       tonePass.end();
@@ -932,7 +1123,7 @@ export class PostProcessingRunner {
     this.blurVPass!.writeUniforms(this.device, bv);
     const ct = this.compositeTonemapUniforms;
     this.fillComposite(ct, true);
-    this.compositeTonemapPass!.writeUniforms(this.device, ct);
+    ctPass.writeUniforms(this.device, ct);
 
     const physicalBloom = this.effectiveBloomMode === "physical" && !!this.hdrView;
     if (physicalBloom) this.chainBloom.run(encoder, this.hdrView!, this.sceneWidth, this.sceneHeight, beginTimestampWrites);
@@ -1001,7 +1192,7 @@ export class PostProcessingRunner {
           storeOp: "store",
         }],
       });
-      pass.setPipeline(this.compositeTonemapPass!.pipeline);
+      pass.setPipeline(ctPass.pipeline);
       pass.setBindGroup(0, compositeBG);
       pass.draw(3);
       pass.end();
@@ -1049,5 +1240,10 @@ export class PostProcessingRunner {
     this.blurVPass = null;
     this.compositeTonemapPass = null;
     this.fxaaPass = null;
+    this.styleBuf?.destroy();
+    this.styleBuf = null;
+    this.stylePass = null;
+    this.stylePasses.clear();
+    this.styleBindGroup = null;
   }
 }

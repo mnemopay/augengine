@@ -1,4 +1,4 @@
-/** Physics tier 2 — colliders, ragdoll, particles. Phase 11. */
+/** Physics tier 2 — colliders, ragdoll, particles. Phase 11. Phase 5 (brawler): ParticleRagdoll, DebrisWorld. */
 
 export {
   aabbForCollider,
@@ -35,9 +35,15 @@ export {
 
 export {
   Ragdoll,
+  ParticleRagdoll,
   type RagdollBone,
   type RagdollPinJoint,
   type RagdollOptions,
+  type RagdollParticleDef,
+  type RagdollLinkDef,
+  type RagdollHingeDef,
+  type RagdollBox,
+  type ParticleRagdollOptions,
 } from "./ragdoll.js";
 
 export {
@@ -47,6 +53,8 @@ export {
   type EmitterDef,
   type EmitterShape,
 } from "./particles.js";
+
+export { DebrisWorld, type DebrisSpawn, type DebrisShape, type DebrisBox, type DebrisWorldOptions } from "./rigid-debris.js";
 
 export { PhysicsSystem } from "./system.js";
 export type { PhysicsContact, PhysicsSnapshot, OverlapShape } from "./system.js";

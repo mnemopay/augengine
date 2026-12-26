@@ -1,0 +1,121 @@
+intro | Lagos, 1957. At one minute past midnight Lagoon Wireless went silent in the middle of its live show, Midnight Highlife. Three minutes of dead air later, the station's owner and star voice, Femi Adeyinka-Cole, was found on the floor of Studio B, his hand burned. Four people were in the building. The inspector gives you until dawn and three accusations. Search the station, question the staff in the lobby, and name the killer, the method and the motive.
+unlock note | Dead Air is a one-time unlock in the iPhone app (price placeholder $2.99). In this web preview it unlocks free.
+start | The inspector: You have the night. Start wherever you like.
+move studio | Studio B: The on-air booth: a felt-lined desk, the microphone stand, and a record still turning. Femi died here.
+examine obj-studio.mic | Microphone stand: The chrome stand is scorched at the grip. The examiner marked the lead as the source of the fatal shock. Its repair label is missing. [New in your notebook: Scorched microphone stand.]
+  look ✓ Scorched grip: The chrome is scorched where a hand would hold the stand. [Noted. New for the board: the microphone stand.]
+  look ✓ The lead: The examiner marked this lead as the source of the shock. Its repair label is missing. [Noted.]
+examine obj-studio.runsheet | Running order: Tonight's running order in Femi's hand: '23:40 Lagoon Moon, long version, and the medley, 20 min (F. to balcony). 00:00 midnight call, live.' The booth stood empty while the records played. [New in your notebook: Running order.]
+  look ✓ The 23:40 line: 'Lagoon Moon, long version, and the medley, 20 min (F. to balcony).' [Noted.]
+  look ✓ The 00:00 line: 'Midnight call, live.' [Noted.]
+examine obj-studio.jacket | Jacket on the chair: Femi's linen jacket. In the pocket, an unsent letter to the station's auditors: 'Someone in my own office has been robbing this station for a year. On Monday I will give you the name and the proof.' [New in your notebook: Femi's unsent letter.]
+  look ✓ The letter: To the auditors: 'On Monday I will give you the name and the proof.' [Noted. New for the board: the letter to the auditors.]
+  look ✓ First line: 'Someone in my own office has been robbing this station for a year.' [Noted.]
+examine obj-studio.turntable | Turntable: The record has run out; the needle hisses in the run-off groove. Three minutes of silence went out over Lagos before the standby tape cut in. [Tap what catches your eye to look closer.]
+  look ✓ The needle: Hissing in the run-off groove: three minutes of silence went out. [Noted. New for the board: the turntable.]
+move engineering | Engineering Room: Valves glowing in the transmitter rack, a soldering iron gone cold, and Kunle's repair bench.
+examine obj-engineering.bench | Repair bench: Kunle's bench. A hook marked 'FAULTY - DO NOT USE' is empty. His logbook, Tuesday: 'Studio B spare mic lead, failed electrical inspection. DANGEROUS. Tagged, hung on the faulty hook.' [New in your notebook: Empty faulty hook.]
+  look ✓ The empty hook: Marked 'FAULTY - DO NOT USE'. Nothing hangs on it. [Noted.]
+  look ✓ Logbook, Tuesday: 'Studio B spare mic lead, failed electrical inspection. DANGEROUS. Tagged, hung on the faulty hook.' [Noted. New for the board: the faulty spare lead.]
+examine obj-engineering.rack | Transmitter rack: The valves are warm and steady. The transmitter itself never failed tonight; only the programme went silent. [Tap what catches your eye to look closer.]
+  look ✓ The valves: Warm and steady: the transmitter never failed tonight. [Noted. New for the board: the transmitter feed.]
+examine obj-engineering.ladder | Roof ladder: The ladder up to the roof hatch and the mast. Fresh mud and rust on the rungs: someone climbed it tonight. [Tap what catches your eye to look closer.]
+  look ✓ The rungs: Fresh mud and rust: someone climbed to the roof and the mast tonight. [Noted. New for the board: the mast cable, the radio mast.]
+move office | Station Office: Two desks under a painting of the lagoon at dusk: Femi's, buried in letters, and Ebun's, neat as a pin.
+examine obj-office.ledger | Advertising ledger: Payments from a soap company and two cinemas are entered twice, once in full and once short. Over a year nearly two thousand pounds is missing. Every entry is in Ebun's neat hand. [New in your notebook: Advertising ledger.]
+  look ✓ Double entries: Payments entered twice, once in full and once short: nearly two thousand pounds over a year. [Noted. New for the board: the missing advertising money.]
+  look ✓ The handwriting: Every entry is in Ebun's neat hand. [Noted.]
+examine obj-office.memo | Memo on Femi's desk: Dated today, typed: 'K. Bankole to be dismissed at month end. Careless with the equipment. I will not have another fire.' [New in your notebook: Dismissal memo.]
+  look ✓ The memo: 'K. Bankole to be dismissed at month end.' [Noted. New for the board: the dismissal memo.]
+examine obj-office.basket | Ebun's wastepaper basket: Under the carbon paper, a cardboard repair tag torn in two: 'FAULTY - DO NOT USE. K.B.' [New in your notebook: Torn repair tag.]
+  look ✓ The torn tag: 'FAULTY - DO NOT USE. K.B.', torn in two, under the carbon paper. [Noted.]
+examine obj-office.typewriter | Typewriter: A letter about advertising rates, dated today, stops halfway through a sentence. [Tap what catches your eye to look closer.]
+  look ✓ The page: A letter about advertising rates stops halfway through a sentence. [Noted.]
+move bandroom | Band Room: Instrument cases, a battered upright piano, and a window that looks straight at the radio mast on the roof.
+examine obj-bandroom.case | Music case: Adaeze's case. Inside, her contract with Lagoon Wireless: five more years, exclusive. Folded with it, a letter from a London record label offering her a deal 'if Mr Adeyinka-Cole will release you'. [New in your notebook: Adaeze's contract.]
+  look ✓ The contract: Five more years with Lagoon Wireless, exclusive. [Noted. New for the board: the London contract.]
+  look ✓ The London letter: A deal offered 'if Mr Adeyinka-Cole will release you'. [Noted.]
+examine obj-bandroom.piano | Sheet music on the piano: 'Lagoon Moon', words and music by Femi Adeyinka-Cole. Underneath, an older, creased copy in a different hand, signed 'S. Addo, Accra, 1954'. [New in your notebook: Two copies of 'Lagoon Moon'.]
+  look ✓ The older copy: Creased, in a different hand, signed 'S. Addo, Accra, 1954'. [Noted. New for the board: the stolen song.]
+  look ✓ The printed credit: 'Words and music by Femi Adeyinka-Cole.' [Noted.]
+examine obj-bandroom.window | Window: It looks straight across at the radio mast on the roof. From here you would see anyone working up there with a torch. [Tap what catches your eye to look closer.]
+  look ✓ The view: Straight across at the radio mast on the roof. [Noted.]
+move lobby | Lobby: Terrazzo floor, a ceiling fan turning slowly, and the staff on the bench under the inspector's eye. Question them here.
+greet ebun | Ebun Martins: Good evening, detective. I am Ebun Martins; I keep the books and the diary here. Whatever you need, I will find the paper for it.
+ask ebun chip-alibi | Ebun Martins: I was at my typewriter in the office from eleven until the music stopped. I never left my desk.
+ask ebun chip-time | Ebun Martins: I was typing when the music stopped. Then the silence, three minutes of nothing on the monitor. I ran to Studio B and he was on the floor.
+ask ebun chip-victim | Ebun Martins: Mr Adeyinka-Cole built this station from one transmitter and a borrowed piano. He was demanding, but all of Lagos listened to him every night.
+ask ebun chip-motive | Ebun Martins: A man with a voice like his makes enemies. Ask Kunle about his job. Ask that singer about her contract.
+ask ebun chip-suspect:kunle | Ebun Martins: Kunle is careless with his wires. Mr Adeyinka-Cole said so himself, only this morning. If a cable was bad, it was Kunle's cable.
+ask ebun chip-suspect:adaeze | Ebun Martins: Adaeze is young and wants to be famous overseas. She and Mr Adeyinka-Cole quarrelled about it all week.
+ask ebun chip-suspect:sammy | Ebun Martins: Mr Addo plays beautifully and drinks the same way. I did not see him after the band stopped.
+ask ebun chip-room:engineering | Ebun Martins: That is Kunle's room. I have no business in there. I have not set foot in it for weeks.
+ask ebun chip-room:studio | Ebun Martins: He was on the floor by the desk with the stand fallen across him. I did not touch anything. I know better than to touch anything electric.
+ask ebun chip-room:bandroom | Ebun Martins: The band room is the musicians' business. It smells of palm wine and valve oil.
+ask ebun chip-room:office | Ebun Martins: The office is my desk and Mr Adeyinka-Cole's. I keep mine tidy. He never kept his.
+greet kunle | Kunle Bankole: Kunle Bankole. Engineer. Ask your questions, I have a transmitter to watch.
+ask kunle chip-alibi | Kunle Bankole: At half past eleven the signal started crackling, so I climbed to the mast on the roof. I was up there with my torch until the station went silent. Then I came down running.
+ask kunle chip-time | Kunle Bankole: Half past eleven, up the ladder. At midnight the carrier was fine but the programme was silence. That is when I knew something was wrong in the booth.
+ask kunle chip-victim | Kunle Bankole: Femi had the best voice in West Africa and the worst temper. He paid on time. Mostly.
+ask kunle chip-motive | Kunle Bankole: Money. In this building it is always money. Ask the one who counts it.
+ask kunle chip-suspect:ebun | Kunle Bankole: Madam Ebun counts every penny in this station. Very careful woman. Very careful.
+ask kunle chip-suspect:adaeze | Kunle Bankole: The girl wants to sing overseas. Femi would not let her go. They were shouting about it all week.
+ask kunle chip-suspect:sammy | Kunle Bankole: Sammy plays trumpet like an angel and complains like a goat. He says Femi stole his song.
+ask kunle chip-room:engineering | Kunle Bankole: My room. Nobody touches my bench without asking. Nobody.
+ask kunle chip-room:studio | Kunle Bankole: I wired Studio B myself. Every lead in that booth was sound when I left it.
+ask kunle chip-room:bandroom | Kunle Bankole: From the band-room window you can see my mast. Ask the musicians, they saw my torch.
+ask kunle chip-room:office | Kunle Bankole: I fix transmitters. I don't know about that.
+greet adaeze | Adaeze Nnadi: Adaeze Nnadi. You've heard me on the wireless, even if you won't admit it. Ask what you want.
+ask adaeze chip-alibi | Adaeze Nnadi: I was in the band room the whole break, practising my scales.
+ask adaeze chip-time | Adaeze Nnadi: The band stopped at twenty to twelve for Femi's long record. At midnight we heard nothing, just the hiss. Then Ebun screamed.
+ask adaeze chip-victim | Adaeze Nnadi: He found me singing in a church and put me on the air. This week he was frightened. He told me someone in his own office was robbing him blind.
+  banner: New testimony in your notebook: Femi feared a thief
+ask adaeze chip-motive | Adaeze Nnadi: Somebody in that office was stealing from him. He told me so himself.
+  banner: New testimony in your notebook: Femi feared a thief
+ask adaeze chip-suspect:ebun | Adaeze Nnadi: Ebun Martins smiles at everybody and never laughs. She has typed every secret in this station.
+  banner: New testimony in your notebook: Femi feared a thief
+ask adaeze chip-suspect:kunle | Adaeze Nnadi: Kunle was up on the roof fiddling with the mast. He's rough, but he loved this station like his own child.
+  banner: New testimony in your notebook: Femi feared a thief
+ask adaeze chip-suspect:sammy | Adaeze Nnadi: Sammy taught me half of what I know. He was in the band room with his trumpet, sulking.
+  banner: New testimony in your notebook: Femi feared a thief
+ask adaeze chip-room:engineering | Adaeze Nnadi: Don't look at me like that. I don't know.
+  banner: New testimony in your notebook: Femi feared a thief
+ask adaeze chip-room:studio | Adaeze Nnadi: Nobody goes in the booth while he's on air. He'd skin you.
+ask adaeze chip-room:bandroom | Adaeze Nnadi: The band room is ours. Cases, the old piano, and Sammy's bottle that he thinks we don't know about.
+ask adaeze chip-room:office | Adaeze Nnadi: Don't look at me like that. I don't know.
+greet sammy | Sammy Addo: Sammy Addo, my friend. Trumpet, bandleader, and tonight, suspect. What a night.
+ask sammy chip-alibi | Sammy Addo: We stopped at twenty to twelve for Femi's long record. I stayed by the band-room window with my bottle, and at about a quarter to twelve I saw Ebun Martins come out of the engineering room, holding her handbag tight like it had a secret in it.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-time | Sammy Addo: Twenty to twelve, the band stopped and Femi went out for his cigarette. A quarter to twelve, Madam Ebun came out of Kunle's room. Midnight, silence.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-victim | Sammy Addo: Femi could sell sand in the Sahara. He sold my song, too.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-motive | Sammy Addo: Look for the person who was afraid of Monday. Femi kept saying, Monday, Monday.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-suspect:ebun | Sammy Addo: Madam Ebun? At about a quarter to twelve she came out of the engineering room in a hurry, holding her handbag tight. That woman never hurries.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-suspect:kunle | Sammy Addo: Kunle? From the band-room window I could see his torch up by the mast from half past eleven until the silence. He never came down.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-suspect:adaeze | Sammy Addo: When we stopped at twenty to twelve, Adaeze went straight out to the balcony after Femi. I heard them shouting.
+  banner: New testimony in your notebook: Sammy saw Ebun
+ask sammy chip-room:engineering | Sammy Addo: I passed the engineering-room door at a quarter to twelve. Madam Ebun came out of it like a cat out of a kitchen.
+  banner: New testimony in your notebook: Kunle on the roof
+ask sammy chip-room:studio | Sammy Addo: I never went near the booth. Femi and I were not speaking this week.
+  banner: New testimony in your notebook: Kunle on the roof
+ask sammy chip-room:bandroom | Sammy Addo: From the band-room window you see the whole roof. Kunle's torch was up there by the mast, bobbing about.
+  banner: New testimony in your notebook: Kunle on the roof
+ask sammy chip-room:office | Sammy Addo: That one I cannot play for you, my friend.
+  banner: New testimony in your notebook: Kunle on the roof
+object ebun alibi with C_TAG | Ebun Martins: I was at my typewriter in the office from eleven until the music stopped. I never left my desk.
+  banner: It lands, but Ebun holds to the story. Something else you found must back it up.
+object ebun alibi with T_SAMMY_SAW_EBUN | Ebun Martins: ...Very well. I went to the engineering room for a ribbon, only for a minute. That is all it was. Yes, I was in that room tonight. I threw that tag away. I did not read it, I swear I did not read it.
+  banner: Ebun's story breaks. Lies broken: 3 of 10.
+show kunle C_BENCH | Kunle Bankole: ...God. That is my spare. The bad one. Somebody took it from my bench.
+show adaeze C_CONTRACT | Adaeze Nnadi: ...All right! I was on the balcony with him. We argued. He was alive when I left. Yes, he wouldn't release me. I was angry. Being angry isn't murder.
+show sammy C_SONGSHEET | Sammy Addo: ...It is my song. My name was on it first. That's all.
+show ebun C_LEDGER | Ebun Martins: ...The figures are mine. I meant to put it all back. Before God, I meant to.
+show ebun C_LETTER | Ebun Martins: ...He asked for the ledgers on Friday. He would not look me in the eye.
+show kunle C_MEMO | Kunle Bankole: ...Yes. He told me this morning. I was angry. That is not murder.
+board | Ebun Martins killed Femi Adeyinka-Cole. / They fixed the faulty spare lead to the microphone stand. / Femi had to be silenced because of the missing advertising money.
+verdict | Case closed. Ebun Martins rigged the microphone stand to silence Femi before Monday.
+verdict body | WHAT REALLY HAPPENED / For a year Ebun Martins had been skimming the station's advertising money: nearly two thousand pounds, hidden in a doctored ledger. On Friday Femi asked for the books. He had written to the auditors: on Monday he would name the thief. / On Tuesday Kunle Bankole found a spare Studio B microphone lead with a dangerous electrical fault. He tagged it DO NOT USE and hung it on his faulty hook. / At twenty to twelve Femi put on twenty minutes of records, the long Lagoon Moon first, and went out to the balcony, as he always did. Adaeze followed him to fight about her contract. Kunle was up on the roof chasing a crackle at the mast. / Ebun slipped into the engineering room, took the dangerous lead and tore off Kunle's tag. Sammy Addo saw her come out at a quarter to twelve. She swapped the lead onto the studio microphone stand and dropped the torn tag in her own wastepaper basket. / At midnight Femi pulled the stand close for his live call. Three minutes of dead air went out over Lagos. Kunle's reputation for carelessness was meant to make it look like an accident. / Clues 9/9 · lies broken 10/10 · hints 0 · accusations 1/3 / The staff will remember this. Cases solved: 1 · failed: 0.

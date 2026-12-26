@@ -4,3 +4,4 @@ dist
 .vercel
 test-results
 playwright-report
+.assets-raw

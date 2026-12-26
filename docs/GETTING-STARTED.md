@@ -174,13 +174,13 @@ Scene tools, with names exactly as the server lists them:
 |---|---|
 | `augengine_create_scene` | Turns a prompt into a SceneSpec. The same (prompt, seed) always gives the same spec. No model call. |
 | `augengine_add_entity` | Adds an entity to a scene. |
-| `augengine_attach_persona` | Attaches or replaces a persona (traits, memoryId, mood, voice). |
+| `augengine_attach_persona` | Attaches or updates a persona (traits, mood, voice) on an agent-driven character. Non-agent entities are refused, and a `memoryId` the scene already set cannot be changed. |
 | `augengine_list_entities` | Lists entities by component tag or name pattern, with world positions. |
-| `augengine_describe_scene` | Returns component counts, the verbs you can dispatch, and the available predicates and effects. |
-| `augengine_dispatch_action` | Runs an action (verb, actor, target, preconditions, effects). |
+| `augengine_describe_scene` | Returns component counts, the characters you may act as (`agents`) with their permitted verbs, and the grammar each verb runs under (its fixed preconditions and effects). |
+| `augengine_dispatch_action` | Acts as an agent-driven character (verb, actor, target, params). The checks that run and the effects applied are fixed by the scene's grammar; sending `preconditions`, `effects` or `source` is rejected. |
 | `augengine_subscribe_observation` | Opens a buffered subscription to one channel (Visual, Audible, Social, Inventory, Combat or Dialogue). |
 | `augengine_poll_observation` | Drains queued events from a subscription. |
-| `augengine_export_godot` | Writes a SceneSpec out as a Godot 4.4 `project.godot` and `Main.tscn`. The output hasn't been opened in a real Godot editor yet. |
+| `augengine_export_godot` | Writes a SceneSpec out as a Godot 4.4 `project.godot` and `Main.tscn`, always inside the server's export folder (`--export-root`): absolute paths, `..` and symlinks out of it are refused. The output hasn't been opened in a real Godot editor yet. |
 | `augengine_render_clip` | Doesn't work over stdio. It needs a browser (WebGPU and WebCodecs), so it returns an error. |
 
 Three detective tools let an agent play *The Wrenfield Observatory* under the same rules as a
@@ -202,9 +202,10 @@ augengine_subscribe_observation { "sceneId": "scene_1", "channel": "Dialogue" }
   -> { "subscriptionId": "sub_1" }
 
 augengine_dispatch_action   { "sceneId": "scene_1", "action": { "verb": "say", "actor": "npc_robot_0",
-                              "params": { "text": "Welcome back." }, "preconditions": ["actor_exists"],
-                              "effects": ["emit_dialogue"], "source": "agent" } }
+                              "params": { "text": "Welcome back." } } }
   -> { "ok": true, "appliedEffects": ["emit_dialogue"] }
+     (the actor_exists check and the emit_dialogue effect came from the scene's grammar
+      for "say"; npc_robot_0 is an agent-driven character and "say" is one of its verbs)
 
 augengine_poll_observation  { "subscriptionId": "sub_1" }
   -> events: [{ "channel": "Dialogue", "source": "npc_robot_0",

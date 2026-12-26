@@ -27,3 +27,11 @@ export {
   type SaveFile,
   type SaveOptions,
 } from "./save.js";
+
+export {
+  LocalSave,
+  browserStore,
+  memoryStore,
+  type StringStore,
+  type LocalSaveOptions,
+} from "./local-save.js";

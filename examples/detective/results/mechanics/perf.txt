@@ -1,0 +1,11 @@
+heap after warm-up 5.9 MB
+after 15 more room tours 6.2 MB
+after the first case switch 5.6 MB
+after 6 restarts + 6 case switches 6.7 MB
+iphone 390x844: p50 16.7 ms, p95 32.9 ms, max 66.7 ms
+iphone-se 375x667: p50 16.7 ms, p95 17.0 ms, max 67.2 ms
+iphone-landscape 844x390: p50 16.7 ms, p95 17.0 ms, max 83.5 ms
+duo-outer 466x678: p50 16.7 ms, p95 16.9 ms, max 83.5 ms
+duo-outer-landscape 678x466: p50 16.7 ms, p95 16.9 ms, max 83.5 ms
+duo-inner 669x951: p50 16.7 ms, p95 33.3 ms, max 83.3 ms
+duo-inner-landscape 951x669: p50 16.7 ms, p95 33.4 ms, max 116.8 ms

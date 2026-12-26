@@ -61,13 +61,24 @@ function forcedOffline(req: IncomingMessage): boolean {
   return timingSafeEqual(Buffer.from(given), Buffer.from(secret));
 }
 
+/** Chat requests allowed per IP per minute. */
+export const RATE_LIMIT_PER_MIN = 30;
 const hits = new Map<string, number[]>();
 function rateLimited(ip: string): boolean {
   const now = Date.now();
+  // A warm instance sees many IPs: forget the ones that have gone quiet, or the map only ever grows.
+  if (hits.size > 1000) for (const [k, ts] of hits) if (now - (ts[ts.length - 1] ?? 0) >= 60_000) hits.delete(k);
   const arr = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
   arr.push(now);
   hits.set(ip, arr);
-  return arr.length > 30;
+  return arr.length > RATE_LIMIT_PER_MIN;
+}
+/** Tests only: how many IPs the limiter is tracking, and a way to start clean. */
+export function rateLimitTracked(): number {
+  return hits.size;
+}
+export function resetRateLimitForTests(): void {
+  hits.clear();
 }
 
 async function readBody(req: IncomingMessage & { body?: unknown }): Promise<unknown> {
@@ -87,9 +98,49 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+/**
+ * Origins allowed to call the API from another origin: the native app shells
+ * (Capacitor serves the game from capacitor://localhost on iOS and
+ * http://localhost on Android) and the public site. Same-origin browser play
+ * sends no Origin that matters. Extra origins: DETECTIVE_CORS_ORIGINS (comma-separated).
+ */
+const CORS_ORIGINS = new Set([
+  "capacitor://localhost",
+  "ionic://localhost",
+  "http://localhost",
+  "https://localhost",
+  "https://augengine.com",
+  "https://www.augengine.com",
+  ...(process.env.DETECTIVE_CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+]);
+
+export function corsHeaders(origin: string | undefined): Record<string, string> {
+  if (!origin || !CORS_ORIGINS.has(origin)) return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "access-control-allow-headers": "content-type, x-dtv-session, x-dtv-force-offline",
+    "access-control-expose-headers": "x-dtv-source",
+    "access-control-max-age": "600",
+    vary: "origin",
+  };
+}
+
 /** Returns true when the request was for this API. */
 export async function handleDetectiveApi(req: IncomingMessage & { body?: unknown }, res: ServerResponse): Promise<boolean> {
   const url = (req.url ?? "").split("?")[0] ?? "";
+  if (!url.startsWith("/api/detective/")) return false;
+  // CORS for the native app shells: answer preflights, stamp every response.
+  const cors = corsHeaders(typeof req.headers.origin === "string" ? req.headers.origin : undefined);
+  if (req.method === "OPTIONS") {
+    res.writeHead(Object.keys(cors).length ? 204 : 403, cors);
+    res.end();
+    return true;
+  }
+  if (Object.keys(cors).length) {
+    const head = res.writeHead.bind(res);
+    res.writeHead = ((status: number, headers?: Record<string, string>) => head(status, { ...(headers ?? {}), ...cors })) as typeof res.writeHead;
+  }
   if (url === "/api/detective/health" && req.method === "GET") {
     const key = loadApiKey();
     let resting: string | null = key ? null : "no key";

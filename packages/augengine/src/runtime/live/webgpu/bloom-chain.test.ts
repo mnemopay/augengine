@@ -1,7 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { BLOOM_DOWN_WGSL, BLOOM_UP_WGSL, bloomChainSizes } from "./bloom-chain.js";
-import { CAMERA_FX_WGSL, COMPOSITE_TONEMAP_PASS } from "./post-processing.js";
+import { BLOOM_EXTRACT_PASS, CAMERA_FX_WGSL, COMPOSITE_TONEMAP_PASS } from "./post-processing.js";
 import { TAA_WGSL } from "./temporal.js";
+
+/** CPU mirror of the shaders' finite1(): zero any texel whose exponent bits are all ones (Inf / NaN). */
+function finite1(x: number): number {
+  const b = new DataView(new ArrayBuffer(4));
+  b.setFloat32(0, x);
+  return (b.getUint32(0) & 0x7f800000) === 0x7f800000 ? 0 : x;
+}
+
+describe("bloom input sanitising (racer black-rectangle fix)", () => {
+  it("both bloom entry points zero non-finite texels by their bits and clamp to fp16 range before filtering", () => {
+    for (const src of [BLOOM_DOWN_WGSL, BLOOM_EXTRACT_PASS.shader]) {
+      expect(src).toContain("(bitcast<u32>(x) & 0x7f800000u) == 0x7f800000u");
+      expect(src).toContain("60000.0");
+    }
+    // The down filter routes every tap through clean().
+    expect(BLOOM_DOWN_WGSL).toContain("return clean(textureSampleLevel(");
+  });
+
+  it("the bit test catches what a float comparison may not: NaN, +Inf, -Inf; finite values pass", () => {
+    expect(finite1(NaN)).toBe(0);
+    expect(finite1(Infinity)).toBe(0);
+    expect(finite1(-Infinity)).toBe(0);
+    expect(finite1(65504)).toBe(65504);
+    expect(finite1(-3.5)).toBe(-3.5);
+    // One Inf texel used to poison the Karis-weighted average: weight 1/(1+Inf) = 0, sum 0 / 0 = NaN.
+    const kw = (l: number) => 1 / (1 + l);
+    expect(Number.isNaN((Infinity * kw(Infinity)) / kw(Infinity))).toBe(true);
+    expect(Number.isNaN((finite1(Infinity) * kw(finite1(Infinity))) / kw(finite1(Infinity)))).toBe(false);
+  });
+});
 
 describe("physical bloom chain", () => {
   it("levels halve from half resolution down to ≥ ~8 px, at most 6", () => {

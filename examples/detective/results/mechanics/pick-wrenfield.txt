@@ -1,0 +1,140 @@
+iphone dome fit {"room":"dome","inside":4,"total":4,"window":[0,390,69.60000228881836,760]}
+iphone dome.flask: hit
+iphone dome.log: hit
+iphone dome.desk: hit
+iphone dome.telescope: hit
+iphone library fit {"room":"library","inside":3,"total":3,"window":[0,390,69.60000228881836,760]}
+iphone library.drawer: hit
+iphone library.coat: hit
+iphone library.fire: hit
+iphone kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,390,69.60000228881836,760]}
+iphone kitchen.cabinet: hit
+iphone kitchen.note: hit
+iphone kitchen.kettle: hit
+iphone conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,390,69.60000228881836,760]}
+iphone conservatory.planter: hit
+iphone conservatory.orchids: hit
+iphone mara: hit
+iphone desmond: hit
+iphone ines: hit
+iphone teodor: hit
+iphone-se dome fit {"room":"dome","inside":4,"total":4,"window":[0,375,69.60000228881836,583.2000122070312]}
+iphone-se dome.flask: hit
+iphone-se dome.log: hit
+iphone-se dome.desk: hit
+iphone-se dome.telescope: hit
+iphone-se library fit {"room":"library","inside":3,"total":3,"window":[0,375,69.60000228881836,583.2000122070312]}
+iphone-se library.drawer: hit
+iphone-se library.coat: hit
+iphone-se library.fire: hit
+iphone-se kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,375,69.60000228881836,583.2000122070312]}
+iphone-se kitchen.cabinet: hit
+iphone-se kitchen.note: hit
+iphone-se kitchen.kettle: hit
+iphone-se conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,375,69.60000228881836,583.2000122070312]}
+iphone-se conservatory.planter: hit
+iphone-se conservatory.orchids: hit
+iphone-se mara: hit
+iphone-se desmond: hit
+iphone-se ines: hit
+iphone-se teodor: hit
+iphone-landscape dome fit {"room":"dome","inside":4,"total":4,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape dome.flask: hit
+iphone-landscape dome.log: hit
+iphone-landscape dome.desk: hit
+iphone-landscape dome.telescope: hit
+iphone-landscape library fit {"room":"library","inside":3,"total":3,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape library.drawer: hit
+iphone-landscape library.coat: hit
+iphone-landscape library.fire: hit
+iphone-landscape kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape kitchen.cabinet: hit
+iphone-landscape kitchen.note: hit
+iphone-landscape kitchen.kettle: hit
+iphone-landscape conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,447.76251220703125,69.60000228881836,390]}
+iphone-landscape conservatory.planter: hit
+iphone-landscape conservatory.orchids: hit
+iphone-landscape mara: hit
+iphone-landscape desmond: hit
+iphone-landscape ines: hit
+iphone-landscape teodor: hit
+duo-outer dome fit {"room":"dome","inside":4,"total":4,"window":[0,466,320.0625,594.4000244140625]}
+duo-outer dome.flask: hit
+duo-outer dome.log: hit
+duo-outer dome.desk: hit
+duo-outer dome.telescope: hit
+duo-outer library fit {"room":"library","inside":3,"total":3,"window":[0,466,69.60000228881836,617.6000366210938]}
+duo-outer library.drawer: hit
+duo-outer library.coat: hit
+duo-outer library.fire: hit
+duo-outer kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,466,69.60000228881836,594.4000244140625]}
+duo-outer kitchen.cabinet: hit
+duo-outer kitchen.note: hit
+duo-outer kitchen.kettle: hit
+duo-outer conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,466,69.60000228881836,594.4000244140625]}
+duo-outer conservatory.planter: hit
+duo-outer conservatory.orchids: hit
+duo-outer mara: hit
+duo-outer desmond: hit
+duo-outer ines: hit
+duo-outer teodor: hit
+duo-outer-landscape dome fit {"room":"dome","inside":4,"total":4,"window":[0,358.3374938964844,0,466]}
+duo-outer-landscape dome.flask: hit
+duo-outer-landscape dome.log: hit
+duo-outer-landscape dome.desk: hit
+duo-outer-landscape dome.telescope: hit
+duo-outer-landscape library fit {"room":"library","inside":3,"total":3,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape library.drawer: hit
+duo-outer-landscape library.coat: hit
+duo-outer-landscape library.fire: hit
+duo-outer-landscape kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape kitchen.cabinet: hit
+duo-outer-landscape kitchen.note: hit
+duo-outer-landscape kitchen.kettle: hit
+duo-outer-landscape conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,358.3374938964844,69.60000228881836,466]}
+duo-outer-landscape conservatory.planter: hit
+duo-outer-landscape conservatory.orchids: hit
+duo-outer-landscape mara: hit
+duo-outer-landscape desmond: hit
+duo-outer-landscape ines: hit
+duo-outer-landscape teodor: hit
+duo-inner dome fit {"room":"dome","inside":4,"total":4,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner dome.flask: hit
+duo-inner dome.log: hit
+duo-inner dome.desk: hit
+duo-inner dome.telescope: hit
+duo-inner library fit {"room":"library","inside":3,"total":3,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner library.drawer: hit
+duo-inner library.coat: hit
+duo-inner library.fire: hit
+duo-inner kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner kitchen.cabinet: hit
+duo-inner kitchen.note: hit
+duo-inner kitchen.kettle: hit
+duo-inner conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,670,69.60000228881836,543.7000122070312]}
+duo-inner conservatory.planter: hit
+duo-inner conservatory.orchids: hit
+duo-inner mara: hit
+duo-inner desmond: hit
+duo-inner ines: hit
+duo-inner teodor: hit
+duo-inner-landscape dome fit {"room":"dome","inside":4,"total":4,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape dome.flask: hit
+duo-inner-landscape dome.log: hit
+duo-inner-landscape dome.desk: hit
+duo-inner-landscape dome.telescope: hit
+duo-inner-landscape library fit {"room":"library","inside":3,"total":3,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape library.drawer: hit
+duo-inner-landscape library.coat: hit
+duo-inner-landscape library.fire: hit
+duo-inner-landscape kitchen fit {"room":"kitchen","inside":3,"total":3,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape kitchen.cabinet: hit
+duo-inner-landscape kitchen.note: hit
+duo-inner-landscape kitchen.kettle: hit
+duo-inner-landscape conservatory fit {"room":"conservatory","inside":2,"total":2,"window":[0,505.6499938964844,69.60000228881836,670]}
+duo-inner-landscape conservatory.planter: hit
+duo-inner-landscape conservatory.orchids: hit
+duo-inner-landscape mara: hit
+duo-inner-landscape desmond: hit
+duo-inner-landscape ines: hit
+duo-inner-landscape teodor: hit

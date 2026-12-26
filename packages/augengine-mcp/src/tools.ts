@@ -32,13 +32,20 @@ export interface AugEngineMcpTools {
     output: { ok: true; entityId: EntityId } | { ok: false; reason: string };
   };
 
-  /** Attach a Persona component to an entity (decision #2). */
+  /**
+   * Attach or update the Persona on an agent-driven character (decision #2).
+   * Guard rail: the entity must carry an Agent component — the scene's marker
+   * for "an agent may drive this" — and an existing memoryId cannot be
+   * re-pointed. Cameras, lights, props and the player's avatar are refused.
+   */
   "augengine.attach_persona": {
     input: {
+      sceneId: string;
       entityId: EntityId;
       traits: string[];
       voice?: string;
       memoryId?: string;
+      mood?: number;
     };
     output: { ok: true } | { ok: false; reason: string };
   };
@@ -52,10 +59,17 @@ export interface AugEngineMcpTools {
     output: { entities: Entity[] };
   };
 
-  /** Dispatch a unified-grammar Action through the engine's action pipeline (decision #5). */
+  /**
+   * Act as an agent-driven character through the engine's action pipeline
+   * (decision #5). Guard rails: `actor` must be an entity with an Agent
+   * component and `verb` must be in that agent's `permittedVerbs`; the
+   * preconditions, effects and source of the resulting Action are filled in
+   * by the server from the scene's grammar (see grammar.ts VERB_GRAMMAR) and
+   * are rejected if the caller supplies them.
+   */
   "augengine.dispatch_action": {
-    input: { sceneId: string; action: Action };
-    output: ActionResult;
+    input: { sceneId: string; action: Pick<Action, "verb" | "actor"> & Partial<Pick<Action, "target" | "params">> };
+    output: ActionResult & { sceneId: string };
   };
 
   /**

@@ -53,8 +53,53 @@ export type GeometryRef =
   | { kind: "procedural"; seed: number; generator: string };
 
 export type MaterialRef =
-  | { kind: "unlit"; color: Vec3; opacity?: number }
-  | { kind: "pbr"; baseColor: Vec3; metallic: number; roughness: number; emissive?: Vec3; baseColorTexture?: string; metallicRoughnessTexture?: string; normalTexture?: string }
+  | { kind: "unlit"; color: Vec3; opacity?: number;
+      /**
+       * Additive blend (opt-in; absent = opaque, the draw is unchanged): the colour (x vertex colour)
+       * is ADDED to what is behind it, depth-tested but not depth-written, drawn after the opaque
+       * pass and the sky, faded by the frame fog. For light pools, glow halos and light cones.
+       * "multiply" (opt-in): the target is MULTIPLIED by the colour (x vertex colour; 1 = no change),
+       * drawn with the additive draws - soft contact shadows (characters/contact-shadows.ts).
+       */
+      blend?: "add" | "multiply" }
+  | { kind: "pbr"; baseColor: Vec3; metallic: number; roughness: number; emissive?: Vec3; baseColorTexture?: string; metallicRoughnessTexture?: string; normalTexture?: string; uvScale?: [number, number];
+      /** Rim light strength (opt-in, 0 / absent = off and the draw is unchanged): a Fresnel edge lit by the lights behind the surface. Ignored on alpha-masked materials. */
+      rim?: number;
+      /** Rim colour (linear 0-1) added to the back-lit rim (opt-in; untextured materials, or any material with `fill`). */
+      rimColor?: Vec3;
+      /**
+       * Character light (opt-in; 0 / absent = off and the draw is unchanged): a warm key from beside
+       * the lens, so a figure reads in a dark set whatever its lights do; the value is its radiance.
+       * Its own shader variant: on textured materials it turns UV tiling off (characters never tile)
+       * and lets `rimColor` tint the rim there too. Never instanced; ignored on alpha-masked materials.
+       */
+      fill?: number;
+      /**
+       * Hero character shading (opt-in; absent = off and the draw is unchanged): the close-up
+       * quality tier for detailed textured characters - ORM occlusion / roughness / metalness, a
+       * skin model, better specular, capsule self-shadowing, hair-card alpha. Its own shader variant
+       * (runtime/live/webgpu/hero-shading.ts `HeroShading`); replaces rim / fill / paint lighting on
+       * this material with its own (rim and fill still apply, through the hero shader). Needs a
+       * base-colour texture; ignored on meshes with morph targets.
+       */
+      hero?: import("../runtime/live/webgpu/hero-shading.js").HeroShading;
+      /**
+       * Signboard paint (opt-in, phase 5; 0 / absent = off and the draw is unchanged): hand-painted
+       * light bands with brush-stroke edges, a flat highlight, a flattened ambient and a saturation
+       * lift. The value (0-1) is the brush texture's strength. Works on textured materials too.
+       */
+      paint?: number;
+      /**
+       * Ink outline (opt-in, phase 5; 0 / absent = none): a second, inverted-hull draw of this mesh in
+       * `inkColor` (default near-black). The value is the line width per metre of camera distance
+       * (0.003 is about 1 cm at 3 m), clamped to [inkMin, inkMax] metres (defaults 0.004, 0.03).
+       * `inkBox` pushes along a box's own faces (crisp corners on box props) instead of the normals.
+       */
+      ink?: number;
+      inkColor?: Vec3;
+      inkMin?: number;
+      inkMax?: number;
+      inkBox?: boolean }
   | { kind: "vrm-mtoon"; configRef: string }
   | { kind: "splat"; spzUrl: string };
 
@@ -80,6 +125,12 @@ export interface SkinComponent {
   jointEntities: EntityId[];
   inverseBindMatrices: Float32Array; // 16 floats per joint, packed
   rootEntity: EntityId;
+  /**
+   * Dual-quaternion skinning (opt-in; absent / false = linear blend skinning, exactly as before):
+   * twisting and bending joints keep their volume instead of collapsing ("candy wrapper"). The
+   * live WebGPU renderer skins this entity with its dual-quaternion compute pass.
+   */
+  dualQuat?: boolean;
 }
 
 export interface AnimationMixerComponent {

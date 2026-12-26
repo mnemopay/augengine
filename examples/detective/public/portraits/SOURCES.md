@@ -25,7 +25,14 @@ likeness and no existing franchise characters were requested or used.
   prohibited-use policy; check the current terms before commercial distribution.
   Images carry Google's invisible SynthID watermark.
 
-## Busts (`busts/<id>.glb`)
+## Busts (retired 2026-11-29)
+
+The game no longer ships or draws the TRELLIS busts: decimated to 4k triangles with a
+1024px texture they read as clay figurines next to the paintings. Each suspect is now a
+framed canvas in the interview room, textured with their portrait for the current mood
+(`src/portraits.ts`). The raw TRELLIS outputs stay in `assets-src/busts/` for reference.
+
+### How the busts were made
 
 - **Model:** Microsoft TRELLIS (MIT licence, github.com/microsoft/TRELLIS) via
   Replicate `firtoz/trellis` (version `e8f6c452…`), image-to-3D from each calm

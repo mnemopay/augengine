@@ -59,7 +59,7 @@ export interface CaseDef {
   /** Place, era and tone, given to the model so the voice fits the setting. */
   setting: string;
   intro: string;
-  victim: { name: string; role: string; portraitId: string; keywords: string[] };
+  victim: { name: string; role: string; portraitId: string; keywords: string[]; /** How the household refers to them ("the Professor"). */ short?: string };
   /** Who rules on the accusation ("the magistrate"). */
   authority: string;
   /** The room where suspects can be questioned. */
@@ -80,6 +80,76 @@ export interface CaseDef {
   unknownLine: string;
   /** Sub-folder for this case's portraits/busts ("" for the first case, else "<id>/"). */
   assetPrefix: string;
+  /** The deduction board the player fills in to accuse (who / how / why). */
+  board: DeductionBoard;
+  /** Hint stages in play order; the first one not yet done is the current stage. The last is the board. */
+  hints: HintStage[];
+  /** Formal accusations allowed before the case closes (default 3). */
+  maxAccusations?: number;
+}
+
+/** What a word on the deduction board can fill. */
+export type WordKind = "person" | "means" | "vehicle" | "motive";
+
+/**
+ * A word the player can place on the board. Words are earned, never handed
+ * out: `from` lists evidence ids, room-object ids or object details
+ * (`objectId#detailId`, see `detailKey`), and finding any one of them puts the
+ * word in the bank. Suspects' names are always in the bank.
+ */
+export interface BoardWord {
+  id: string;
+  text: string;
+  kind: WordKind;
+  from: string[];
+}
+
+export type BoardLink = "suspect" | "method" | "motive";
+
+export interface BoardBlank {
+  id: string;
+  kind: WordKind;
+  /** Word ids the blank accepts as correct. */
+  answers: string[];
+}
+
+/** One sentence of the board. `template` holds `{blankId}` placeholders. */
+export interface BoardSentence {
+  link: BoardLink;
+  template: string;
+  blanks: BoardBlank[];
+}
+
+export interface DeductionBoard {
+  /** Non-person words (people are added from the suspect list). */
+  words: BoardWord[];
+  sentences: BoardSentence[];
+}
+
+/**
+ * One stage of the hint ladder. A stage is done when every `needs` item is in
+ * the notebook and every `cracks` lie is broken. Tiers go nudge → direction →
+ * near-answer.
+ */
+export interface HintStage {
+  id: string;
+  needs?: EvidenceId[];
+  cracks?: Array<{ suspect: SuspectId; topic: Topic }>;
+  tiers: [string, string, string];
+}
+
+/**
+ * Something the player can tap on an object's close-up card. Inspecting it
+ * adds `note` to the notebook (observation only) and earns any board word
+ * whose `from` names this detail.
+ */
+export interface ObjectDetail {
+  /** Unique within the object; the full key is `objectId#id` (`detailKey`). */
+  id: string;
+  /** What the player taps: a few words. */
+  label: string;
+  /** What the detective notes: what is seen, never what it means. */
+  note: string;
 }
 
 export interface RoomObject {
@@ -90,6 +160,13 @@ export interface RoomObject {
   text: string;
   /** Clue the object yields (once). */
   clue?: ClueId;
+  /** 1-3 things to look at closely on the object's card. */
+  details?: ObjectDetail[];
+}
+
+/** The key a board word's `from` uses for an object detail. */
+export function detailKey(objectId: string, detailId: string): string {
+  return `${objectId}#${detailId}`;
 }
 
 export interface Evidence {
@@ -131,6 +208,13 @@ export interface LiePolicy {
   crackWhen: EvidenceId[][];
   /** Line spoken at the moment it cracks. */
   crackLine: string;
+  /**
+   * Evidence that contradicts this statement when the player presents it
+   * against the statement ("Objection!"). A hit counts as showing the
+   * evidence; the lie breaks once a `crackWhen` set is complete. Anything
+   * else presented against it is a miss.
+   */
+  contradictions: EvidenceId[];
 }
 
 export type Topic =
@@ -179,7 +263,7 @@ export const CASE_TITLE = "The Wrenfield Observatory";
 export const CASE_INTRO =
   "Midnight, Wrenfield Observatory. Professor Aurel Vance was found dead at his telescope at ten past midnight. " +
   "The doctor says his heart stopped around 23:40. Four people were in the house. The local magistrate gives you one night " +
-  "and one accusation. Search the rooms, question the household, and name the killer, the method and the motive.";
+  "and three accusations. Search the rooms, question the household, and name the killer, the method and the motive.";
 
 export const VICTIM = { name: "Professor Aurel Vance", role: "astronomer, owner of Wrenfield Observatory" } as const;
 
@@ -192,29 +276,81 @@ export const ROOMS: Array<Room & { id: WrenfieldRoomId }> = [
 ];
 
 export const OBJECTS: Array<RoomObject & { room: WrenfieldRoomId }> = [
-  { id: "dome.flask", room: "dome", name: "Tea flask", clue: "C_FLASK", text: "A steel tea flask beside the telescope. A bitter, green-tinged residue clings to the bottom." },
-  { id: "dome.log", room: "dome", name: "Observation log", clue: "C_LOG", text: "Vance's log. The last entry, 23:05: 'Tea bitter tonight. Heart racing — must be the cold.'" },
-  { id: "dome.desk", room: "dome", name: "Crumpled letter", clue: "C_LETTER", text: "A letter signed T. Lisk: 'You stole my comet. I will see you answer for it.'" },
-  { id: "dome.telescope", room: "dome", name: "Telescope", text: "Pointed at the eastern sky. Nothing disturbed; no sign of a struggle anywhere in the dome." },
-  { id: "library.drawer", room: "library", name: "Desk drawer", clue: "C_WILL", text: "A draft of a new will, to be signed tomorrow. It leaves the observatory and estate to Mara Quell. Desmond Pike's share is struck out." },
-  { id: "library.coat", room: "library", name: "Coat on the chair", clue: "C_IOU", text: "Desmond's coat. In the pocket, IOU notes for forty thousand pounds, due on the first of the month, signed D. Pike." },
-  { id: "library.fire", room: "library", name: "Fireplace", text: "Burned down to embers. Nobody has fed it for hours." },
-  { id: "kitchen.cabinet", room: "kitchen", name: "Herb cabinet", clue: "C_CABINET", text: "Unlocked. A bottle labelled 'foxglove tincture' is nearly empty, with fresh drips down its side." },
-  { id: "kitchen.note", room: "kitchen", name: "Note on the counter", clue: "C_TEA_NOTE", text: "In Ines's hand: 'Tea for the Professor, 21:40. Mara to take up.'" },
-  { id: "kitchen.kettle", room: "kitchen", name: "Kettle", text: "Still faintly warm. Two cups' worth of water gone." },
-  { id: "conservatory.planter", room: "conservatory", name: "Planter by the door", clue: "C_GLOVE", text: "Pushed into the soil: a single kid glove monogrammed 'D.P.', stained green and smelling bitter." },
-  { id: "conservatory.orchids", room: "conservatory", name: "Orchids", text: "Vance's prize orchids. Through the glass you can see the whole garden path." },
+  {
+    id: "dome.flask", room: "dome", name: "Tea flask", clue: "C_FLASK", text: "A steel tea flask beside the telescope. A bitter, green-tinged residue clings to the bottom.",
+    details: [
+      { id: "residue", label: "The residue", note: "A bitter, green-tinged film clings to the bottom of the flask." },
+      { id: "lid", label: "Engraved lid", note: "The lid is engraved 'A.V.': the Professor's own flask." },
+    ],
+  },
+  {
+    id: "dome.log", room: "dome", name: "Observation log", clue: "C_LOG", text: "Vance's log. The last entry, 23:05: 'Tea bitter tonight. Heart racing — must be the cold.'",
+    details: [{ id: "entry", label: "Last entry, 23:05", note: "'Tea bitter tonight. Heart racing — must be the cold.'" }],
+  },
+  {
+    id: "dome.desk", room: "dome", name: "Crumpled letter", clue: "C_LETTER", text: "A letter signed T. Lisk: 'You stole my comet. I will see you answer for it.'",
+    details: [
+      { id: "comet", label: "First line", note: "'You stole my comet.'" },
+      { id: "signature", label: "Signature", note: "Signed 'T. Lisk'." },
+    ],
+  },
+  {
+    id: "dome.telescope", room: "dome", name: "Telescope", text: "Pointed at the eastern sky through the open shutter; the dome is bitterly cold. Nothing disturbed, no sign of a struggle.",
+    details: [{ id: "shutter", label: "Open shutter", note: "The shutter stands open to the eastern sky; the dome is bitterly cold." }],
+  },
+  {
+    id: "library.drawer", room: "library", name: "Desk drawer", clue: "C_WILL", text: "A draft of a new will, to be signed tomorrow. It leaves the observatory and estate to Mara Quell. Desmond Pike's share is struck out.",
+    details: [
+      { id: "date", label: "Date to sign", note: "The new will is to be signed tomorrow." },
+      { id: "struck", label: "Struck-out line", note: "Desmond Pike's share is struck out; the estate goes to Mara Quell." },
+    ],
+  },
+  {
+    id: "library.coat", room: "library", name: "Coat on the chair", clue: "C_IOU", text: "Desmond's coat. In the pocket, IOU notes for forty thousand pounds, due on the first of the month, signed D. Pike.",
+    details: [{ id: "notes", label: "Papers in the pocket", note: "IOU notes: forty thousand pounds, due on the first of the month, signed D. Pike." }],
+  },
+  {
+    id: "library.fire", room: "library", name: "Fireplace", text: "Burned down to embers. Nobody has fed it for hours.",
+    details: [{ id: "embers", label: "Embers", note: "Nobody has fed the library fire for hours." }],
+  },
+  {
+    id: "kitchen.cabinet", room: "kitchen", name: "Herb cabinet", clue: "C_CABINET", text: "Unlocked. Three bottles: valerian drops, full; camomile, half full; and one labelled 'foxglove tincture', nearly empty, with fresh drips down its side.",
+    details: [
+      { id: "foxglove", label: "'Foxglove tincture'", note: "Nearly empty, with fresh drips down its side." },
+      { id: "valerian", label: "Valerian drops", note: "Full to the neck." },
+      { id: "lock", label: "The lock", note: "Unlocked; no key in it." },
+    ],
+  },
+  {
+    id: "kitchen.note", room: "kitchen", name: "Note on the counter", clue: "C_TEA_NOTE", text: "In Ines's hand: 'Tea for the Professor, 21:40. Mara to take up.'",
+    details: [{ id: "time", label: "The note", note: "'Tea for the Professor, 21:40. Mara to take up.'" }],
+  },
+  {
+    id: "kitchen.kettle", room: "kitchen", name: "Kettle", text: "Still faintly warm. Two cups' worth of water gone.",
+    details: [{ id: "water", label: "Water level", note: "Two cups' worth gone; the kettle is still faintly warm." }],
+  },
+  {
+    id: "conservatory.planter", room: "conservatory", name: "Planter by the door", clue: "C_GLOVE", text: "Pushed into the soil: a single gentleman's kid glove, unmarked, stained green and smelling bitter.",
+    details: [
+      { id: "stain", label: "Green stain", note: "Stained green across the fingers; it smells bitter." },
+      { id: "glove", label: "The glove", note: "A gentleman's kid glove, unmarked. Only the one." },
+    ],
+  },
+  {
+    id: "conservatory.orchids", room: "conservatory", name: "Orchids", text: "Vance's prize orchids. Through the glass you can see the whole garden path.",
+    details: [{ id: "path", label: "Through the glass", note: "From the orchids you can see the whole garden path." }],
+  },
 ];
 
 export const EVIDENCE: Record<WrenfieldEvidenceId, Evidence> = {
-  C_FLASK: { id: "C_FLASK", name: "Poisoned tea flask", text: "Vance's tea flask has a bitter green residue. The tea was poisoned.", keywords: ["flask", "tea", "residue", "drink"], leakTerms: ["residue"], supports: ["method"] },
-  C_LOG: { id: "C_LOG", name: "Observation log", text: "Last entry 23:05: the tea tasted bitter and his heart was racing. He was alive and already poisoned at 23:05.", keywords: ["log", "entry", "23:05", "notebook"], leakTerms: ["23:05", "observation log"], supports: ["method"] },
-  C_LETTER: { id: "C_LETTER", name: "Teodor's angry letter", text: "Teodor Lisk accused Vance of stealing his comet discovery.", keywords: ["letter", "comet", "stole", "stolen"], leakTerms: ["see you answer"], supports: ["motive"], pointsAt: "teodor" },
-  C_WILL: { id: "C_WILL", name: "Draft new will", text: "Tomorrow Vance would have signed a will leaving everything to Mara and cutting Desmond out.", keywords: ["will", "inheritance", "estate", "inherit"], leakTerms: ["new will"], supports: ["motive"], pointsAt: "desmond" },
-  C_IOU: { id: "C_IOU", name: "Desmond's IOUs", text: "Desmond owes forty thousand pounds, due on the first.", keywords: ["iou", "debt", "debts", "money", "owe", "gambling"], leakTerms: ["iou", "forty thousand"], supports: ["motive"], pointsAt: "desmond" },
-  C_CABINET: { id: "C_CABINET", name: "Foxglove tincture", text: "Ines's herb cabinet was unlocked; the foxglove tincture is nearly empty, freshly used.", keywords: ["cabinet", "foxglove", "tincture", "bottle", "herb"], leakTerms: ["foxglove", "tincture"], supports: ["method"] },
-  C_TEA_NOTE: { id: "C_TEA_NOTE", name: "Tea note", text: "Ines left the tea on the counter at 21:40 for Mara to carry up. Anyone could reach it.", keywords: ["note", "counter", "21:40"], leakTerms: ["note on the counter"], supports: ["method"] },
-  C_GLOVE: { id: "C_GLOVE", name: "Stained glove", text: "A glove monogrammed D.P., stained green and smelling of the tincture, hidden in a planter.", keywords: ["glove", "monogram", "d.p.", "planter"], leakTerms: ["glove", "monogram"], supports: ["suspect"], pointsAt: "desmond" },
+  C_FLASK: { id: "C_FLASK", name: "Tea flask", text: "Vance's steel tea flask, by the telescope. A bitter, green-tinged residue clings to the bottom.", keywords: ["flask", "tea", "residue", "drink"], leakTerms: ["residue"], supports: ["method"] },
+  C_LOG: { id: "C_LOG", name: "Observation log", text: "Last entry, 23:05: 'Tea bitter tonight. Heart racing — must be the cold.'", keywords: ["log", "entry", "23:05", "notebook"], leakTerms: ["23:05", "observation log"], supports: ["method"] },
+  C_LETTER: { id: "C_LETTER", name: "Angry letter", text: "Signed T. Lisk: 'You stole my comet. I will see you answer for it.'", keywords: ["letter", "comet", "stole", "stolen"], leakTerms: ["see you answer"], supports: ["motive"], pointsAt: "teodor" },
+  C_WILL: { id: "C_WILL", name: "Draft new will", text: "A new will, to be signed tomorrow. It leaves the observatory and estate to Mara Quell. Desmond Pike's share is struck out.", keywords: ["will", "inheritance", "estate", "inherit"], leakTerms: ["new will"], supports: ["motive"], pointsAt: "desmond" },
+  C_IOU: { id: "C_IOU", name: "IOU notes", text: "In Desmond's coat: IOU notes for forty thousand pounds, due on the first of the month, signed D. Pike.", keywords: ["iou", "debt", "debts", "money", "owe", "gambling"], leakTerms: ["iou", "forty thousand"], supports: ["motive"], pointsAt: "desmond" },
+  C_CABINET: { id: "C_CABINET", name: "Herb cabinet", text: "Ines's herb cabinet, unlocked. Valerian drops full, camomile half full, foxglove tincture nearly empty with fresh drips down its side.", keywords: ["cabinet", "foxglove", "tincture", "bottle", "herb"], leakTerms: ["foxglove", "tincture"], supports: ["method"] },
+  C_TEA_NOTE: { id: "C_TEA_NOTE", name: "Tea note", text: "In Ines's hand: 'Tea for the Professor, 21:40. Mara to take up.'", keywords: ["note", "counter", "21:40"], leakTerms: ["note on the counter"], supports: ["method"] },
+  C_GLOVE: { id: "C_GLOVE", name: "Stained glove", text: "A gentleman's kid glove, unmarked, stained green and smelling bitter, pushed into a conservatory planter.", keywords: ["glove", "gloves", "planter"], leakTerms: ["glove", "monogram"], supports: ["suspect"], pointsAt: "desmond" },
   T_TEODOR_SAW_DESMOND: { id: "T_TEODOR_SAW_DESMOND", name: "Teodor saw Desmond", text: "Teodor saw Desmond leave the kitchen around 21:55, wiping his hands.", keywords: ["saw desmond", "wiping"], leakTerms: ["wiping his hands"], supports: ["suspect"], pointsAt: "desmond" },
   T_TEODOR_ARGUED: { id: "T_TEODOR_ARGUED", name: "Teodor's argument", text: "Mara saw Teodor storm out of the dome at 22:30 after shouting at Vance.", keywords: ["argument", "argued", "shouting", "storm"], leakTerms: [], supports: [], pointsAt: "teodor" },
   T_INES_GARDEN: { id: "T_INES_GARDEN", name: "Ines in the garden", text: "Mara saw Ines in the garden through the conservatory glass at about 21:50.", keywords: ["garden"], leakTerms: [], supports: [] },
@@ -241,11 +377,12 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
       "room:kitchen": { line: "The flask was on the counter with Ines's note when I collected it at ten. Nobody was in the kitchen then." },
       "room:dome": { line: "He was slumped in the observing chair. The tea flask was by his hand." },
       "room:conservatory": { line: "Ines was out in the garden; I could see her lantern through the glass." },
+      "room:library": { line: "I was in the annexe with the star plates, with the door shut. I wasn't watching the library itself." },
       "clue:C_FLASK": { line: "I carried that flask. I didn't open it. I swear I didn't open it.", reveals: "T_MARA_CARRIED" },
       "clue:C_LOG": { line: "Five past eleven... so he was still alive when Professor Lisk had long gone." },
       "clue:C_LETTER": { line: "Professor Lisk always said the comet was his. Maybe it was." },
       "clue:C_TEA_NOTE": { line: "Yes, that's Ines's note. The flask sat there from twenty to ten until I took it at ten." },
-      "clue:C_GLOVE": { line: "D.P.? That's Desmond's. He wears those gloves even indoors." },
+      "clue:C_GLOVE": { line: "A man's glove. Both gentlemen wore gloves at dinner tonight. I couldn't tell you whose." },
     },
     shrug: "I don't know anything about that, detective.",
     lies: [
@@ -255,6 +392,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
         truth: "He told me last week he was leaving the observatory to me. I begged him not to — I knew what Desmond would say.",
         crackWhen: [["C_WILL"]],
         crackLine: "...Yes. He told me last week. I didn't say so because I knew how it would look.",
+        contradictions: ["C_WILL"],
       },
     ],
     forbiddenTerms: ["foxglove", "iou", "forty thousand", "kid glove", "wiping his hands"],
@@ -294,6 +432,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
           ["C_GLOVE", "C_CABINET"],
         ],
         crackLine: "...All right. I went down for the brandy, just before ten. That proves nothing.",
+        contradictions: ["C_GLOVE", "T_TEODOR_SAW_DESMOND", "C_CABINET"],
       },
       {
         topic: "clue:C_IOU",
@@ -301,13 +440,15 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
         truth: "Fine — I owe forty thousand, due on the first. Uncle knew. It's why he was so dramatic about wills.",
         crackWhen: [["C_IOU"]],
         crackLine: "You went through my coat. ...Yes, I owe money. Plenty of people do.",
+        contradictions: ["C_IOU"],
       },
       {
         topic: "clue:C_GLOVE",
-        lie: "Lots of people have the initials D.P., detective.",
+        lie: "Half the gentlemen in the county wear kid gloves, detective.",
         truth: "It's my glove. I must have dropped it in the conservatory. I don't know how it got stained.",
         crackWhen: [["C_GLOVE", "T_TEODOR_SAW_DESMOND"], ["C_GLOVE", "C_CABINET"]],
-        crackLine: "It's mine. I don't know how it got like that.",
+        crackLine: "It's mine, the glove. I don't know how it got like that.",
+        contradictions: ["C_GLOVE", "T_TEODOR_SAW_DESMOND", "C_CABINET"],
       },
     ],
     forbiddenTerms: ["i poisoned", "i killed", "i did it", "foxglove tincture into", "i put the"],
@@ -332,7 +473,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
       "room:conservatory": { line: "I came back through the conservatory a bit after ten. Didn't see anyone." },
       "clue:C_FLASK": { line: "That residue — that's not my tea. My tea's clean." },
       "clue:C_TEA_NOTE": { line: "That's my note. The tea sat there while I was in the garden." },
-      "clue:C_GLOVE": { line: "Mr Desmond's glove. He leaves them everywhere. Never seen it green before." },
+      "clue:C_GLOVE": { line: "A gentleman's glove. Mr Desmond and the old professor both had their gloves on at dinner. Never seen one green." },
       "clue:C_LOG": { line: "Bitter? My tea is never bitter." },
     },
     shrug: "Can't help you with that, love.",
@@ -343,6 +484,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
         truth: "I leave it unlocked when I'm cooking, to save fumbling. I left it open tonight. God forgive me.",
         crackWhen: [["C_CABINET"]],
         crackLine: "...It was unlocked. I leave it open when I'm cooking. Someone used my tincture.",
+        contradictions: ["C_CABINET"],
       },
     ],
     forbiddenTerms: ["new will", "iou", "forty thousand", "comet"],
@@ -367,7 +509,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
       "room:dome": { line: "I left him at half past ten, at his eyepiece. Alive." },
       "clue:C_LOG": { line: "Five past eleven. I was in my room by then — and you see, he was alive long after I left." },
       "clue:C_CABINET": { line: "Foxglove. Digitalis. A heart poison. And Pike came out of that kitchen, wiping his hands.", reveals: "T_TEODOR_SAW_DESMOND" },
-      "clue:C_GLOVE": { line: "That is Pike's glove. He wore a pair at dinner." },
+      "clue:C_GLOVE": { line: "Not mine. My gloves are in my coat, both of them, which you are welcome to inspect." },
       "clue:C_WILL": { line: "So the nephew was to be cut out. Interesting." },
     },
     shrug: "That is outside my field of observation.",
@@ -378,6 +520,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
         truth: "We argued. He published my comet under his own name and I told him I would ruin him. Then I left him alive, at half past ten.",
         crackWhen: [["C_LETTER"], ["T_TEODOR_ARGUED"]],
         crackLine: "...Very well. We argued. Bitterly. But I left him alive.",
+        contradictions: ["C_LETTER", "T_TEODOR_ARGUED"],
       },
       {
         topic: "clue:C_LETTER",
@@ -385,6 +528,7 @@ export const SUSPECTS: Record<WrenfieldSuspectId, Suspect> = {
         truth: "Yes, I wrote it. He stole my comet. I wanted him disgraced, not dead.",
         crackWhen: [["C_LETTER"]],
         crackLine: "I wrote it. I meant every word — about his reputation, not his life.",
+        contradictions: ["C_LETTER"],
       },
     ],
     forbiddenTerms: ["new will", "iou", "forty thousand", "unlocked", "planter"],
@@ -421,13 +565,83 @@ export const MOTIVES: Record<MotiveId, string> = {
 
 export const UNKNOWN_LINE = "I'm not sure what you're asking, detective. Ask me about tonight.";
 
+/**
+ * The deduction board. Every word comes from something the player found; the
+ * sentences carry no conclusions of their own.
+ */
+export const BOARD: DeductionBoard = {
+  words: [
+    // Close-up details earn the words: examining puts the object in the notebook; looking closely tells you what to call it.
+    { id: "w_foxglove", text: "foxglove tincture", kind: "means", from: ["kitchen.cabinet#foxglove"] },
+    { id: "w_valerian", text: "valerian drops", kind: "means", from: ["kitchen.cabinet#valerian"] },
+    { id: "w_cold", text: "the cold night air", kind: "means", from: ["dome.log#entry", "dome.telescope#shutter"] },
+    { id: "w_flask", text: "the tea flask", kind: "vehicle", from: ["dome.flask#residue", "kitchen.note#time", "T_MARA_CARRIED"] },
+    { id: "w_kettle", text: "the kitchen kettle", kind: "vehicle", from: ["kitchen.kettle#water"] },
+    { id: "w_shutter", text: "the open shutter", kind: "vehicle", from: ["dome.telescope#shutter"] },
+    { id: "w_will", text: "the new will", kind: "motive", from: ["library.drawer#date", "library.drawer#struck"] },
+    { id: "w_debt", text: "the forty thousand pounds owed", kind: "motive", from: ["library.coat#notes"] },
+    { id: "w_comet", text: "the stolen comet", kind: "motive", from: ["dome.desk#comet"] },
+    { id: "w_quarrel", text: "the quarrel in the dome", kind: "motive", from: ["T_TEODOR_ARGUED"] },
+  ],
+  sentences: [
+    { link: "suspect", template: "{who} killed Professor Vance.", blanks: [{ id: "who", kind: "person", answers: ["p:desmond"] }] },
+    {
+      link: "method",
+      template: "It was {means}, and it reached him through {vehicle}.",
+      blanks: [
+        { id: "means", kind: "means", answers: ["w_foxglove"] },
+        { id: "vehicle", kind: "vehicle", answers: ["w_flask"] },
+      ],
+    },
+    { link: "motive", template: "It had to be tonight, because of {motive}.", blanks: [{ id: "motive", kind: "motive", answers: ["w_will"] }] },
+  ],
+};
+
+export const HINTS: HintStage[] = [
+  {
+    id: "search",
+    needs: ["C_FLASK", "C_CABINET", "C_GLOVE", "C_WILL"],
+    tiers: [
+      "The household can only tell you so much. The rooms have more to say, and so does a closer look at what you find.",
+      "Look closely in the Kitchen and the Conservatory. Someone tried to hide something in one of them.",
+      "Examine the herb cabinet in the Kitchen, the planter in the Conservatory, the flask in the Dome and the desk drawer in the Library.",
+    ],
+  },
+  {
+    id: "witness",
+    needs: ["T_TEODOR_SAW_DESMOND"],
+    tiers: [
+      "Someone walked past the kitchen just before ten.",
+      "Teodor Lisk was in the corridor that evening. Ask him where he was.",
+      "In the Parlour, ask Teodor about Desmond, or about the Kitchen.",
+    ],
+  },
+  {
+    id: "crack",
+    cracks: [{ suspect: "desmond", topic: "alibi" }],
+    tiers: [
+      "One of the household is lying about where they spent the evening.",
+      "Desmond swears he never left the library. Something you found says otherwise.",
+      "Show Desmond the stained glove, then the herb cabinet or Teodor's sighting.",
+    ],
+  },
+  {
+    id: "board",
+    tiers: [
+      "You have what you need. Open the deduction board and build the case.",
+      "The log says the tea tasted bitter and his heart raced. Which bottle was nearly empty, and what did Mara carry up?",
+      "Whose story about the kitchen broke? And what was due to be signed tomorrow?",
+    ],
+  },
+];
+
 export const WRENFIELD: CaseDef = {
   id: "wrenfield",
   title: CASE_TITLE,
   tagline: "1930s English country house. An astronomer dead at his telescope, four guests, one night.",
   setting: "an English country-house observatory in the 1930s, on a cold winter night; gothic, formal, candlelit",
   intro: CASE_INTRO,
-  victim: { name: VICTIM.name, role: VICTIM.role, portraitId: "vance", keywords: ["vance", "professor", "victim", "uncle", "aurel", "employer"] },
+  victim: { name: VICTIM.name, role: VICTIM.role, portraitId: "vance", short: "the Professor", keywords: ["vance", "professor", "victim", "uncle", "aurel", "employer"] },
   authority: "the magistrate",
   interviewRoom: "parlour",
   interviewHint: "The household is in the parlour. Go there to question them.",
@@ -447,6 +661,9 @@ export const WRENFIELD: CaseDef = {
   motives: MOTIVES,
   unknownLine: UNKNOWN_LINE,
   assetPrefix: "",
+  board: BOARD,
+  hints: HINTS,
+  maxAccusations: 3,
 };
 
 export function evidenceName(id: EvidenceId, c: CaseDef = WRENFIELD): string {

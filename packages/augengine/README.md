@@ -162,9 +162,9 @@ build it from a clone and register `node packages/augengine-mcp/dist/cli.js serv
 | --- | --- |
 | `augengine_create_scene` | prompt → `SceneSpec`, deterministic per (prompt, seed) |
 | `augengine_add_entity` | add an entity to a scene |
-| `augengine_attach_persona` | attach a persona component |
+| `augengine_attach_persona` | attach a persona to an agent-driven character (non-agent entities refused; a set `memoryId` cannot be changed) |
 | `augengine_list_entities` | query by component tag or name, with world positions |
-| `augengine_dispatch_action` | run an action through the grammar (refuses unknown verbs) |
+| `augengine_dispatch_action` | act as an agent-driven character with one of its permitted verbs; the checks and effects are the scene's, not the caller's |
 | `augengine_subscribe_observation` | open a buffered observation channel |
 | `augengine_poll_observation` | drain queued observation events |
 | `augengine_describe_scene` | component census, verbs, predicates, effects |

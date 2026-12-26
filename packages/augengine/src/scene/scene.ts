@@ -19,6 +19,7 @@ import type {
 import { Tag } from "./types.js";
 import {
   computeWorldTransforms,
+  worldMatrixView,
   type TransformWorldCache,
 } from "./transform.js";
 import { m4FromTRS, m4Mul } from "./math.js";
@@ -60,9 +61,12 @@ export class Scene {
     this.activeCameraOverride = id;
   }
 
-  /** Load a SceneSpec from a JSON value, validating required structure. */
+  /**
+   * Load a SceneSpec from a JSON value, validating required structure and
+   * reviving the typed arrays JSON cannot carry (see `reviveSceneSpec`).
+   */
   static fromJson(json: unknown): Scene {
-    const spec = validateSceneSpec(json);
+    const spec = reviveSceneSpec(validateSceneSpec(json));
     return new Scene(spec);
   }
 
@@ -131,7 +135,7 @@ export class Scene {
     if (!this.dirty && this.worldCache && tx.parent === null && !this.parentIds.has(id)) {
       const i = this.worldCache.indexById.get(id);
       if (i !== undefined) {
-        m4FromTRS(this.worldCache.worldMatrices.subarray(i * 16, i * 16 + 16) as Mat4, position, rotation, scale);
+        m4FromTRS(worldMatrixView(this.worldCache, i) as Mat4, position, rotation, scale);
         return true;
       }
     }
@@ -172,7 +176,6 @@ export class Scene {
   private refreshAlongOrder(): boolean {
     const cache = this.worldCache!;
     const order = cache.order;
-    const wm = cache.worldMatrices;
     for (let i = 0; i < order.length; i++) {
       const tx = this.entities.get(order[i]!)?.components[Tag.Transform];
       if ((tx?.parent ?? null) !== this.cachedParents[i]) return false;
@@ -180,7 +183,7 @@ export class Scene {
     const local = this.localScratch;
     for (let i = 0; i < order.length; i++) {
       const tx = this.entities.get(order[i]!)?.components[Tag.Transform];
-      const out = wm.subarray(i * 16, i * 16 + 16) as Mat4;
+      const out = worldMatrixView(cache, i) as Mat4;
       if (!tx) {
         out.fill(0);
         out[0] = out[5] = out[10] = out[15] = 1;
@@ -191,7 +194,7 @@ export class Scene {
         m4FromTRS(out, tx.position, tx.rotation, tx.scale);
       } else {
         m4FromTRS(local, tx.position, tx.rotation, tx.scale);
-        m4Mul(out, wm.subarray(pi * 16, pi * 16 + 16) as Mat4, local);
+        m4Mul(out, worldMatrixView(cache, pi) as Mat4, local);
       }
     }
     return true;
@@ -241,4 +244,54 @@ export function validateSceneSpec(value: unknown): SceneSpec {
     }
   }
   return v as unknown as SceneSpec;
+}
+
+/**
+ * Rebuild the typed arrays a SceneSpec carries after a trip through JSON
+ * (a save file, an authored `.scene`, a network message). JSON has no typed
+ * arrays, so `SkinComponent.inverseBindMatrices` arrives as a plain
+ * `number[]`; the live WebGPU renderer's bone-matrix builder calls
+ * `.subarray` on it every frame and throws on a plain array. Returns a spec
+ * whose skinned entities carry a `Float32Array` again; entities without a
+ * skin are passed through untouched (same object), and a spec that needs no
+ * revival is returned as-is. The input is never mutated.
+ *
+ * Throws when a skin has fewer matrices than joints — a truncated or
+ * hand-edited save is refused here, with a readable message, instead of
+ * reading past the buffer on the GPU. (More matrices than joint entities is
+ * allowed: the glTF instancer drops joints whose node has no entity but keeps
+ * the asset's full matrix set.)
+ */
+export function reviveSceneSpec(spec: SceneSpec): SceneSpec {
+  let entities: Entity[] | null = null;
+  spec.entities.forEach((entity, i) => {
+    const skin = entity.components[Tag.Skin];
+    if (!skin) return;
+    const raw = skin.inverseBindMatrices as unknown;
+    const joints = Array.isArray(skin.jointEntities) ? skin.jointEntities.length : 0;
+    const length = isNumberList(raw) ? raw.length : -1;
+    if (length < joints * 16) {
+      throw new Error(
+        `SceneSpec.entities[${i}] (${entity.id}): skin.inverseBindMatrices must hold at least 16 numbers per joint ` +
+          `(${joints} joints => ${joints * 16}), got ${length < 0 ? typeof raw : length}`,
+      );
+    }
+    if (raw instanceof Float32Array) return;
+    if (!entities) entities = [...spec.entities];
+    entities[i] = {
+      ...entity,
+      components: {
+        ...entity.components,
+        [Tag.Skin]: { ...skin, inverseBindMatrices: Float32Array.from(raw as ArrayLike<number>) },
+      },
+    };
+  });
+  return entities ? { ...spec, entities } : spec;
+}
+
+function isNumberList(value: unknown): value is ArrayLike<number> {
+  if (value instanceof Float32Array) return true;
+  if (!Array.isArray(value)) return false;
+  for (const n of value) if (typeof n !== "number" || !Number.isFinite(n)) return false;
+  return true;
 }

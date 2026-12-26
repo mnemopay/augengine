@@ -15,10 +15,11 @@ import {
   INSTANCE_MIN_GROUP,
   instanceCapacity,
   packDrawRecord,
-  planInstanceGroups,
 } from "./instanced-draws.js";
-import { SKINNING_COMPUTE_WGSL, SKINNING_COMPUTE_WGSL_UV, buildBoneMatricesGltf } from "./skinning.js";
+import { SKINNING_COMPUTE_WGSL, SKINNING_COMPUTE_WGSL_UV, SKINNING_COMPUTE_DQ_WGSL, SKINNING_COMPUTE_DQ_WGSL_UV, buildBoneMatricesGltf, dqBoneFloats, packSkinDualQuats } from "./skinning.js";
+import { HERO_MAX_CAPSULES, HERO_UNIFORM_FLOATS, heroOf, packHeroUniform, pickCapsuleLights, type ResolvedHero } from "./hero-shading.js";
 import { PostProcessingRunner, type BloomMode, type Tonemapper } from "./post-processing.js";
+import { identityLut, resolveStylize, type ResolvedStylize, type StylizeOptions } from "./stylize.js";
 import { SkyPass, OVERCLOCK_SKY, type SkyGradient } from "./sky.js";
 import { TemporalResolver, applyProjectionJitter, jitterToUv, scaledSize, taaJitter } from "./temporal.js";
 import { packSkyAmbient, packSkySpecular } from "./ibl.js";
@@ -91,8 +92,8 @@ import {
   type MorphDeltasHandle,
 } from "./morph-deltas.js";
 import {
-  cascadeSpheres,
-  collectSceneLights,
+  collectSceneLightsInto,
+  createFrameLightsScratch,
   fitDirectionalShadow,
   type ShadowUniform,
   FRAME_LAYOUT,
@@ -114,8 +115,9 @@ import {
   v3,
 } from "../../../scene/math.js";
 import type { Mat4, Vec3, Quat } from "../../../scene/types.js";
-import { Tag } from "../../../scene/types.js";
+import { Tag, type MeshComponent } from "../../../scene/types.js";
 import type { Scene } from "../../../scene/scene.js";
+import { worldMatrixView } from "../../../scene/transform.js";
 import type { MaterialKind } from "../../../scene/material.js";
 import type { LiveRenderer } from "../renderer-api.js";
 
@@ -202,7 +204,8 @@ fn vs_main(@location(0) position: vec3<f32>, @builtin(instance_index) inst: u32)
 `;
 
 /** One visible mesh, prepared once per frame and drawn by both the shadow
- *  pass and the main pass. */
+ *  pass and the main pass. Records are pooled (see takeDraw): every field is
+ *  written for every draw, so a record never carries last frame's values. */
 interface DrawRecord {
   mesh: MeshGpu;
   entry: PipelineCacheEntry;
@@ -213,16 +216,29 @@ interface DrawRecord {
   textureBindGroup: GPUBindGroup | null;
   castsShadow: boolean;
   /** glTF alphaMode MASK draw (main pass discards; shadow pass alpha-tests). */
-  alphaMask?: boolean;
+  alphaMask: boolean;
   /** 1 for a per-entity draw; >1 draws that many records from a storage buffer. */
   instanceCount: number;
   instanced: boolean;
   /** Per-entity draws only: what the motion pass needs to redraw it. */
-  entityId?: string;
-  model?: Float32Array;
-  hasMorph?: boolean;
+  entityId: string | undefined;
+  model: Float32Array | undefined;
+  hasMorph: boolean;
   /** Skinned draws: this entity's own skinned vertex buffer (see SkinEntry). */
-  skinVbuf?: GPUBuffer;
+  skinVbuf: GPUBuffer | undefined;
+  /** Additive unlit (material blend "add"): drawn after the opaque draws and the sky, not here. */
+  additive: boolean;
+  /** Hero variant (material hero): its per-draw hero uniform, bound at group 2. */
+  heroBindGroup: GPUBindGroup | null;
+}
+
+/** Instancing candidates that share a pipeline variant + mesh this frame. */
+interface InstanceBucket {
+  /** `${cacheKey}|${meshKey}`, built once (the instance-group GPU map key). */
+  key: string;
+  /** Members this frame are items[0..count); the array only grows (no per-frame reallocation). */
+  items: InstanceCandidate[];
+  count: number;
 }
 
 /**
@@ -242,6 +258,10 @@ interface SkinEntry {
   prevValid: boolean;
   /** Frame index the entry was last skinned (stale entries are freed). */
   frame: number;
+  /** Skinned with the dual-quaternion pass (SkinComponent.dualQuat); its bone buffer is laid out for it. */
+  dq: boolean;
+  /** Dual-quaternion pass: this frame's bone matrices before packing. */
+  mats?: Float32Array;
 }
 
 /** An entity eligible for instancing, held until the frame's groups are known. */
@@ -254,8 +274,13 @@ interface InstanceCandidate {
   matKind: MaterialKind["kind"];
   worldMat: Float32Array;
   color: readonly number[];
-  params: readonly number[];
+  /** Owned by the pooled candidate and rewritten each frame (typed: no boxed doubles). */
+  params: Float64Array;
   emissive: readonly number[];
+  /** Packed rim colour (rimTintOf), 0 = none. */
+  rimTint: number;
+  /** Signboard paint strength (paintOf), 0 = none; rides in color.a of the draw record. */
+  paint: number;
 }
 
 interface InstanceGroupGpu {
@@ -266,6 +291,19 @@ interface InstanceGroupGpu {
   uploaded: Float32Array;
   uploadedCount: number;
 }
+
+/** The default meshKeyForEntity's inputs and result for one mesh component. */
+interface MeshKeyMemo {
+  geometry: unknown;
+  kind: unknown;
+  a: unknown;
+  b: unknown;
+  texture: unknown;
+  key: string;
+}
+
+/** A pooled GI proxy box plus its sort distance. */
+type GiBoxScratch = GiBox & { min: MutVec3; max: MutVec3; albedo: MutVec3; d: number };
 
 /** Per-frame draw counts, for perf HUDs and captures. */
 export interface RendererFrameStats {
@@ -321,7 +359,17 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   private pbrSampler: GPUSampler | null = null;
   private skinComputePipeline: GPUComputePipeline | null = null;
   private skinComputeUvPipeline: GPUComputePipeline | null = null;
+  /** Dual-quaternion skinning (SkinComponent.dualQuat), compiled on first use. */
+  private skinComputeDqPipeline: GPUComputePipeline | null = null;
+  private skinComputeDqUvPipeline: GPUComputePipeline | null = null;
   private skinCache = new Map<string, SkinEntry>();
+  /** Hero draws (material hero): per-entity hero uniform + its bind group. */
+  private heroDrawCache = new Map<string, { buf: GPUBuffer; bindGroup: GPUBindGroup; pipelineKey: string; uploaded: Float32Array }>();
+  private heroScratch = new Float32Array(HERO_UNIFORM_FLOATS);
+  private heroCaps = new Float32Array(HERO_MAX_CAPSULES * 7);
+  private heroPick: [number, number] = [-1, -1];
+  /** Anisotropic, mipmapped sampler for hero textures (created with the first hero draw). */
+  private heroSampler: GPUSampler | null = null;
   private skinFrame = 0;
   private entityDrawCache = new Map<string, { drawBuf: GPUBuffer; bindGroup: GPUBindGroup; pipelineKey: string; uploaded: Float32Array }>();
   private entityMorphCache = new Map<string, { bindGroup: GPUBindGroup; pipelineKey: string; meshKey: string }>();
@@ -383,7 +431,6 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   /** Batch entities that share a mesh + pipeline into one instanced draw. */
   private instancingEnabled = true;
   private instanceGroups = new Map<string, InstanceGroupGpu>();
-  private instanceCandidates: InstanceCandidate[] = [];
   private frameStats: RendererFrameStats = { drawCalls: 0, instancedDraws: 0, instancedEntities: 0, entitiesDrawn: 0, triangles: 0 };
   /** Diameter (world units) of the region in front of the camera that the
    *  shadow map covers. Smaller = sharper shadows, shorter reach. */
@@ -413,6 +460,68 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   /** Last frame-uniform bytes uploaded per pipeline key. Skips a queue write when the camera is still. */
   private frameUploaded = new Map<string, Float32Array>();
   private drawList: DrawRecord[] = [];
+  // ─── Per-frame allocation-free state ──────────────────────────────
+  // render() runs every frame on phones where a minor GC is a visible hitch,
+  // so the hot path reuses the objects below instead of allocating.
+  // Arrays below are filled by index against a count and never emptied with
+  // `length = 0`: V8 drops an array's backing store on that, so the next
+  // frame's pushes would allocate it again.
+  /** Draw records, reused frame to frame (drawList holds this frame's prefix). */
+  private drawPool: DrawRecord[] = [];
+  private drawCount = 0;
+  /** Instancing candidates, reused frame to frame; this frame's are candidatePool[0..candidateCount). */
+  private candidatePool: InstanceCandidate[] = [];
+  private candidateCount = 0;
+  /** cacheKey → meshKey → bucket; buckets persist, their counts reset each frame. */
+  private instanceBuckets = new Map<string, Map<string, InstanceBucket>>();
+  /** Buckets that received a candidate this frame, in first-seen order: activeBuckets[0..activeBucketCount). */
+  private activeBuckets: InstanceBucket[] = [];
+  private activeBucketCount = 0;
+  /** getPipelineFor by a numeric key (see fastPipelineKey); entries are shared with pipelineCache. */
+  private pipelineFastCache = new Map<number, PipelineCacheEntry>();
+  /** Default meshKeyForEntity: the key per mesh component, rebuilt only when its inputs change. */
+  private meshKeyCache = new WeakMap<object, MeshKeyMemo>();
+  /** GI proxy boxes, pooled: giFound[0..n) this refresh, merge-sorted with giSortTmp, top MAX_GI_BOXES in giOut. */
+  private giPool: GiBoxScratch[] = [];
+  private giFound: GiBoxScratch[] = [];
+  private giSortTmp: GiBoxScratch[] = [];
+  private giOut: GiBoxScratch[] = [];
+  /** EnvironmentLighting.horizonRadiance of skyModel (recomputed when the model is rebuilt). */
+  private horizonModel: SkyModel | null = null;
+  private horizonCached: Vec3 = [0, 0, 0];
+  /** Sky-gradient ambient / specular SH (ibl.ts), recomputed only when their inputs change. */
+  private skyShInputs = new Float64Array(16).fill(Number.NaN);
+  private skyShAmbient = new Float32Array(12);
+  private skySpecularSh = new Float32Array(12);
+  private skyShValid = false;
+  /** Shadow uniform objects handed to packFrameLights, mutated in place. */
+  private shadowCenter: MutVec3 = [0, 0, 0];
+  private shadowFar: NonNullable<ShadowUniform["far"]> = { viewProj: this.shadowFitScratch2, texelSize: 0, depthBias: 0.0006, normalOffset: 0, blend: 0.15 };
+  private shadowSoftU: NonNullable<ShadowUniform["soft"]> = { tanLight: 0, worldSize: 0, worldSizeFar: 0, taps: 0, frame: 0, searchHeight: 16 };
+  private shadowU: ShadowUniform = { enabled: true, viewProj: this.shadowFitScratch, texelSize: 0, depthBias: 0.0006, normalOffset: 0, pcfTaps: 1, far: this.shadowFar, soft: this.shadowSoftU };
+  /** Render pass descriptors, mutated per frame. */
+  private shadowPassDesc: GPURenderPassDescriptor = {
+    label: "shadow-pass",
+    colorAttachments: [],
+    depthStencilAttachment: { view: null as unknown as GPUTextureView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
+  };
+  private clearColorScratch: GPUColorDict = { r: 0.05, g: 0.06, b: 0.09, a: 1 };
+  private mainColorAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, clearValue: this.clearColorScratch, loadOp: "clear", storeOp: "store" };
+  private mainDepthAttachment: GPURenderPassDepthStencilAttachment = { view: null as unknown as GPUTextureView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" };
+  private mainPassDesc: GPURenderPassDescriptor = { colorAttachments: [this.mainColorAttachment], depthStencilAttachment: this.mainDepthAttachment };
+  private waterColorAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, loadOp: "load", storeOp: "store" };
+  private waterDepthAttachment: GPURenderPassDepthStencilAttachment = { view: null as unknown as GPUTextureView, depthLoadOp: "load", depthStoreOp: "store" };
+  private waterPassDesc: GPURenderPassDescriptor = { label: "water-pass", colorAttachments: [this.waterColorAttachment], depthStencilAttachment: this.waterDepthAttachment };
+  /** View of the 4× MSAA colour target (rebuilt with the target). */
+  private msaaView: GPUTextureView | null = null;
+  private ambientScratch: MutVec3 = [0, 0, 0];
+  /** Scene lights, collected into reused storage each frame (lights.ts). */
+  private lightScratch = createFrameLightsScratch();
+  /** The sun as key light under natural light (rewritten each frame). */
+  private naturalKey: { dir: MutVec3; radiance: MutVec3 } = { dir: [0, -1, 0], radiance: [0, 0, 0] };
+  /** Inputs of the last sky-model key string (prepareNaturalLight), so it is rebuilt only on change. */
+  private skyKeyInputs = new Float64Array(8).fill(Number.NaN);
+  private skyKeyString = "";
 
   // ─── Temporal AA / upscaling + SSAO (see temporal.ts) ──────────────
   // Off by default: callers opt in with setImageQuality(). TAA needs a
@@ -512,6 +621,19 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   private passListener: ((sample: PassTimingSample) => void) | null = null;
   /** Look set before init(); replayed onto the post runner. */
   private pendingLook: LookOptions | null = null;
+  // ─── Stylization (stylize.ts) ─────────────────────────────────────
+  // Off by default (null): no stylized pipeline is built and every frame
+  // draws through exactly the passes it always did.
+  private stylize: ResolvedStylize | null = null;
+  private styleLut: GPUTexture | null = null;
+  private styleLutSize = 0;
+  private styleLutView: GPUTextureView | null = null;
+  /** 2³ identity LUT bound while a style has no grade. */
+  private styleNoLut: GPUTexture | null = null;
+  private styleNoLutView: GPUTextureView | null = null;
+  /** 1×1 depth bound while ink cannot read the scene depth (4× MSAA). */
+  private styleNoDepth: GPUTexture | null = null;
+  private styleNoDepthView: GPUTextureView | null = null;
 
   private meshes = new Map<string, MeshGpu>();
 
@@ -526,17 +648,25 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     const e = scene.entities.get(entityId as never);
     const m = e?.components[Tag.Mesh];
     if (!m) return "cube";
+    // The key is a pure function of these inputs. Building it allocates a
+    // string, and looking a freshly built (concatenated) string up in a Map
+    // flattens it — another allocation — for every entity every frame, so the
+    // last key is kept per mesh component and reused while its inputs match.
     const g = m.geometry;
-    if (g.kind === "primitive") {
-      const mat = m.material;
-      if (mat && mat.kind === "pbr" && mat.baseColorTexture) {
-        return `primitive:${g.shape}:${mat.baseColorTexture}`;
-      }
-      return `primitive:${g.shape}`;
+    const mat = m.material;
+    const kind = g.kind;
+    const a = g.kind === "primitive" ? g.shape : g.kind === "gltf" ? g.url : g.kind === "procedural" ? g.generator : undefined;
+    const b = g.kind === "gltf" ? g.primitiveIndex : g.kind === "procedural" ? g.seed : undefined;
+    const texture = g.kind === "primitive" && mat && mat.kind === "pbr" ? mat.baseColorTexture : undefined;
+    const memo = this.meshKeyCache.get(m);
+    if (memo && memo.geometry === g && memo.kind === kind && memo.a === a && memo.b === b && memo.texture === texture) return memo.key;
+    const key = meshKeyOf(g, mat);
+    if (memo) {
+      memo.geometry = g; memo.kind = kind; memo.a = a; memo.b = b; memo.texture = texture; memo.key = key;
+    } else {
+      this.meshKeyCache.set(m, { geometry: g, kind, a, b, texture, key });
     }
-    if (g.kind === "gltf") return `gltf:${g.url}#${g.primitiveIndex ?? 0}`;
-    if (g.kind === "procedural") return `proc:${g.generator}:${g.seed}`;
-    return "cube";
+    return key;
   };
 
   ready = false;
@@ -546,6 +676,10 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   private resizeObserver: ResizeObserver | null = null;
 
   private autoSampleCount = false;
+  /** See setMaxPixelRatio. */
+  private maxPixelRatio = 3;
+  /** See contentVersion. */
+  private contentGeneration = 0;
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas, opts: LiveRendererOptions = {}) {
     this.canvas = canvas;
@@ -745,6 +879,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     this.initShadowResources();
     if (this.natural) this.ensureNaturalResources();
     if (this.lightingPreset) this.setLightingPreset(this.lightingPreset);
+    if (this.stylize) this.applyStylize();
 
     this.ready = true;
   }
@@ -837,6 +972,81 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   }
 
   /**
+   * Opt-in stylization (stylize.ts): a display-space colour grade (3D LUT),
+   * ink outlines from the depth buffer, a halftone screen in the shadows and
+   * cel lighting on PBR materials. `null` (the default) turns it all off and
+   * the renderer draws exactly as it does without this call. Changing it
+   * builds the stylized pass variants and toon pipelines on first use (not
+   * per frame), restarts the TAA history and bumps contentVersion. Ink needs
+   * a sampleable depth buffer, so it is skipped at 4× MSAA. Safe before or
+   * after init().
+   */
+  setStylize(opts: StylizeOptions | null): void {
+    this.stylize = resolveStylize(opts);
+    if (this.device) this.applyStylize();
+  }
+
+  /** The resolved stylize state (null = off). */
+  getStylize(): Readonly<ResolvedStylize> | null {
+    return this.stylize;
+  }
+
+  private applyStylize(): void {
+    const device = this.device;
+    if (!device || !this.postRunner) return;
+    const s = this.stylize;
+    let lutView: GPUTextureView | null = null;
+    if (s) {
+      if (s.grade) {
+        if (!this.styleLut || this.styleLutSize !== s.grade.size) {
+          this.styleLut?.destroy();
+          this.styleLut = device.createTexture({
+            label: "style/lut",
+            size: { width: s.grade.size, height: s.grade.size, depthOrArrayLayers: s.grade.size },
+            dimension: "3d",
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          });
+          this.styleLutSize = s.grade.size;
+          this.styleLutView = this.styleLut.createView({ dimension: "3d" });
+        }
+        const n = s.grade.size;
+        device.queue.writeTexture({ texture: this.styleLut }, s.grade.lut as unknown as BufferSource, { bytesPerRow: n * 4, rowsPerImage: n }, { width: n, height: n, depthOrArrayLayers: n });
+        lutView = this.styleLutView;
+      } else {
+        if (!this.styleNoLut) {
+          this.styleNoLut = device.createTexture({
+            label: "style/no-lut",
+            size: { width: 2, height: 2, depthOrArrayLayers: 2 },
+            dimension: "3d",
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          });
+          device.queue.writeTexture({ texture: this.styleNoLut }, identityLut(2) as unknown as BufferSource, { bytesPerRow: 8, rowsPerImage: 2 }, { width: 2, height: 2, depthOrArrayLayers: 2 });
+          this.styleNoLutView = this.styleNoLut.createView({ dimension: "3d" });
+        }
+        lutView = this.styleNoLutView;
+      }
+      if (!this.styleNoDepth) {
+        this.styleNoDepth = device.createTexture({
+          label: "style/no-depth",
+          size: { width: 1, height: 1 },
+          format: "depth24plus",
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        this.styleNoDepthView = this.styleNoDepth.createView();
+      }
+    }
+    this.postRunner.setStyle(s, lutView, this.styleNoDepthView, this.sampleCount === 1);
+    // Ink skips edges under translucent particles: they record their coverage in the HDR alpha.
+    if (this.particlePass) this.particlePass.coverageAlpha = !!s?.ink;
+    this.temporal?.setStyle(s, lutView);
+    // The TAA history alpha changes meaning (ink coverage vs. AO); a still frame must redraw.
+    this.taaHistoryValid = false;
+    this.contentGeneration++;
+  }
+
+  /**
    * Temporal AA / upscaling, sharpen and SSAO. `renderScale` < 1 renders the
    * main pass smaller and lets TAA reconstruct full resolution; it only
    * applies while `taa` is on. TAA requires 1× MSAA (ignored at 4×). Safe
@@ -860,7 +1070,10 @@ export class WebGpuLiveRenderer implements LiveRenderer {
   private applyQuality(q: ImageQualityOptions): void {
     if (q.taa !== undefined) this.taaEnabled = q.taa;
     if (q.renderScale !== undefined && Number.isFinite(q.renderScale)) this.renderScale = Math.min(1, Math.max(0.25, q.renderScale));
-    if (this.device && !this.temporal) this.temporal = new TemporalResolver(this.device, this.format);
+    if (this.device && !this.temporal) {
+      this.temporal = new TemporalResolver(this.device, this.format);
+      if (this.stylize) this.applyStylize();
+    }
     const t = this.temporal;
     if (t) {
       if (q.ao !== undefined) t.aoEnabled = q.ao;
@@ -1038,6 +1251,58 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     return mesh.shadowMaskBindGroup;
   }
 
+  /**
+   * A hero draw's per-entity uniform (hero-shading.ts): material looks, the capsules moved to
+   * world space from this frame's joints, and the two local lights that get capsule shadows.
+   * Uploaded only when its bytes change.
+   */
+  private heroBindGroupFor(entityId: string, entry: PipelineCacheEntry, h: ResolvedHero, scene: Scene, mat: Record<string, unknown>, cutoff: number, local: FrameLights["local"]): GPUBindGroup {
+    let c = this.heroDrawCache.get(entityId);
+    if (!c || c.pipelineKey !== entry.cacheKey) {
+      c?.buf.destroy();
+      const buf = this.device!.createBuffer({ label: "hero/uniform", size: HERO_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const bindGroup = this.device!.createBindGroup({ layout: entry.compiled.heroBindGroupLayout!, entries: [{ binding: 0, resource: { buffer: buf } }] });
+      c = { buf, bindGroup, pipelineKey: entry.cacheKey, uploaded: new Float32Array(HERO_UNIFORM_FLOATS).fill(Number.NaN) };
+      this.heroDrawCache.set(entityId, c);
+    }
+    // Capsules: joint pairs of this entity's skin, in world space (radius x the joint's scale).
+    let count = 0;
+    const caps = this.heroCaps;
+    const skin = scene.entities.get(entityId as never)?.components[Tag.Skin];
+    if (skin && h.capsules.length) {
+      const wt = scene.worldTransforms();
+      for (const [ja, jb, r] of h.capsules) {
+        const ia = wt.indexById.get(skin.jointEntities[ja] as never), ib = wt.indexById.get(skin.jointEntities[jb] as never);
+        if (ia === undefined || ib === undefined || count >= HERO_MAX_CAPSULES) continue;
+        const A = worldMatrixView(wt, ia), B = worldMatrixView(wt, ib);
+        const sc = (Math.hypot(A[0]!, A[1]!, A[2]!) + Math.hypot(A[4]!, A[5]!, A[6]!) + Math.hypot(A[8]!, A[9]!, A[10]!)) / 3;
+        const o = count * 7;
+        caps[o] = A[12]!; caps[o + 1] = A[13]!; caps[o + 2] = A[14]!; caps[o + 3] = r * sc;
+        caps[o + 4] = B[12]!; caps[o + 5] = B[13]!; caps[o + 6] = B[14]!;
+        count++;
+      }
+    }
+    const pick = this.heroPick;
+    pick[0] = -1; pick[1] = -1;
+    if (count > 0) pickCapsuleLights(local, [(caps[0]! + caps[4]!) / 2, (caps[1]! + caps[5]!) / 2, (caps[2]! + caps[6]!) / 2], pick);
+    const rc = mat.rimColor as ArrayLike<number> | undefined;
+    packHeroUniform(this.heroScratch, h, { rim: rimOf(mat), fill: fillOf(mat), cutoff, rimColor: rc ? [Number(rc[0]), Number(rc[1]), Number(rc[2])] : null }, caps, count, pick[0], pick[1]);
+    if (!sameFloats(c.uploaded, this.heroScratch, HERO_UNIFORM_FLOATS)) {
+      c.uploaded.set(this.heroScratch);
+      this.device!.queue.writeBuffer(c.buf, 0, this.heroScratch);
+    }
+    return c.bindGroup;
+  }
+
+  /**
+   * The hero uniform last uploaded for an entity (hero-shading.ts layout), or null when it does not
+   * draw with the hero variant. Diagnostics / probes: capsule count, picked lights, packed looks.
+   */
+  getHeroUniform(entityId: string): Float32Array | null {
+    const c = this.heroDrawCache.get(entityId);
+    return c ? Float32Array.from(c.uploaded) : null;
+  }
+
   /** Upload this frame's frame uniform once per pipeline, skipping unchanged bytes. */
   private writeFrameUniform(entry: PipelineCacheEntry, cacheKey: string): void {
     if (this.frameWritten.has(cacheKey)) return;
@@ -1055,6 +1320,63 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       this.device!.queue.writeBuffer(entry.frameBuf, 0, frameScratch);
     }
     this.frameWritten.add(cacheKey);
+  }
+
+  /** Ink hulls requested this frame: inkQueue[0..inkCount) (pooled, refilled each frame). */
+  private inkQueue: Array<{ entityId: string; mesh: MeshGpu; skinVbuf: GPUBuffer | undefined; model: Float32Array; color: [number, number, number]; params: [number, number, number, number] }> = [];
+  private inkCount = 0;
+
+  /** Remember an entity's ink hull for this frame (drawn after everything opaque). */
+  private queueInk(entityId: string, mesh: MeshGpu, skinVbuf: GPUBuffer | undefined, model: Float32Array, mat: Record<string, unknown>, width: number): void {
+    let q = this.inkQueue[this.inkCount];
+    if (!q) { q = { entityId: "", mesh, skinVbuf: undefined, model, color: [0, 0, 0], params: [0, 0, 0, 0] }; this.inkQueue[this.inkCount] = q; }
+    this.inkCount++;
+    q.entityId = entityId; q.mesh = mesh; q.skinVbuf = skinVbuf; q.model = model;
+    const c = mat.inkColor as ArrayLike<number> | undefined;
+    q.color[0] = c ? Number(c[0]) : 0.015; q.color[1] = c ? Number(c[1]) : 0.012; q.color[2] = c ? Number(c[2]) : 0.018;
+    const mn = Number(mat.inkMin ?? 0.004), mx = Number(mat.inkMax ?? 0.03);
+    q.params[0] = width; q.params[1] = Number.isFinite(mn) ? mn : 0.004; q.params[2] = Number.isFinite(mx) ? mx : 0.03; q.params[3] = mat.inkBox ? 1 : 0;
+  }
+
+  /** One ink hull draw: the entity's own vertices (skinned or not) through the ink pipeline. */
+  private pushInkDraw(q: { entityId: string; mesh: MeshGpu; skinVbuf: GPUBuffer | undefined; model: Float32Array; color: [number, number, number]; params: [number, number, number, number] }, draws: DrawRecord[]): void {
+    const entry = this.getPipelineFor("outline", q.mesh.vertexStride, false, false, false, false, false, false, false, false, false, false, true);
+    if (!entry) return;
+    this.writeFrameUniform(entry, entry.cacheKey);
+    const key = q.entityId + "#ink";
+    let entityDraw = this.entityDrawCache.get(key);
+    if (!entityDraw || entityDraw.pipelineKey !== entry.cacheKey) {
+      if (entityDraw) entityDraw.drawBuf.destroy();
+      const drawBuf = this.device!.createBuffer({ size: DRAW_UNIFORM_SIZE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const bindGroup = this.device!.createBindGroup({ layout: entry.compiled.drawBindGroupLayout, entries: [{ binding: 0, resource: { buffer: drawBuf } }] });
+      entityDraw = { drawBuf, bindGroup, pipelineKey: entry.cacheKey, uploaded: new Float32Array(this.drawScratch.length) };
+      this.entityDrawCache.set(key, entityDraw);
+    }
+    const ds = this.drawScratch;
+    packDrawRecord(ds, 0, q.model, q.color, q.params, NO_EMISSIVE, 0);
+    if (!sameFloats(entityDraw.uploaded, ds, ds.length)) {
+      entityDraw.uploaded.set(ds);
+      this.device!.queue.writeBuffer(entityDraw.drawBuf, 0, ds);
+    }
+    const d = this.takeDraw(draws);
+    d.mesh = q.mesh;
+    d.entry = entry;
+    d.cacheKey = entry.cacheKey;
+    d.drawBindGroup = entityDraw.bindGroup;
+    d.hasSkinning = !!q.skinVbuf;
+    d.morphBindGroup = null;
+    d.textureBindGroup = null;
+    d.castsShadow = false;
+    d.instanceCount = 1;
+    d.instanced = false;
+    d.alphaMask = false;
+    // No motion vectors for the hull (it follows its body's).
+    d.entityId = undefined;
+    d.model = undefined;
+    d.hasMorph = false;
+    d.skinVbuf = q.skinVbuf;
+    d.additive = false;
+    d.heroBindGroup = null;
   }
 
   /** An instancing candidate whose group was too small: draw it on its own. */
@@ -1075,41 +1397,115 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       this.entityDrawCache.set(c.entityId, entityDraw);
     }
     const drawScratch = this.drawScratch;
-    packDrawRecord(drawScratch, 0, c.worldMat, c.color, c.params, c.emissive);
+    packDrawRecord(drawScratch, 0, c.worldMat, c.color, c.params, c.emissive, c.rimTint, c.paint > 0 ? c.paint : 1);
     if (!sameFloats(entityDraw.uploaded, drawScratch, drawScratch.length)) {
       entityDraw.uploaded.set(drawScratch);
       this.device!.queue.writeBuffer(entityDraw.drawBuf, 0, drawScratch);
     }
-    draws.push({
-      mesh: c.mesh,
-      entry: c.entry,
-      cacheKey: c.cacheKey,
-      drawBindGroup: entityDraw.bindGroup,
-      hasSkinning: false,
-      morphBindGroup: null,
-      textureBindGroup: null,
-      castsShadow: shadowOn && !c.entityId.endsWith(".shadow") && c.matKind !== "unlit",
-      instanceCount: 1,
-      instanced: false,
-      entityId: c.entityId,
-      model: c.worldMat,
-    });
+    const d = this.takeDraw(draws);
+    d.mesh = c.mesh;
+    d.entry = c.entry;
+    d.cacheKey = c.cacheKey;
+    d.drawBindGroup = entityDraw.bindGroup;
+    d.hasSkinning = false;
+    d.morphBindGroup = null;
+    d.textureBindGroup = null;
+    d.castsShadow = shadowOn && !c.entityId.endsWith(".shadow") && c.matKind !== "unlit";
+    d.instanceCount = 1;
+    d.instanced = false;
+    d.alphaMask = false;
+    d.entityId = c.entityId;
+    d.model = c.worldMat;
+    d.hasMorph = false;
+    d.skinVbuf = undefined;
+    d.additive = false;
+    d.heroBindGroup = null;
+  }
+
+  /** The next pooled draw record, appended to `draws`. The caller sets every field. */
+  private takeDraw(draws: DrawRecord[]): DrawRecord {
+    const i = this.drawCount++;
+    let d = this.drawPool[i];
+    if (!d) {
+      d = {
+        mesh: null as unknown as MeshGpu,
+        entry: null as unknown as PipelineCacheEntry,
+        cacheKey: "",
+        drawBindGroup: null as unknown as GPUBindGroup,
+        hasSkinning: false,
+        morphBindGroup: null,
+        textureBindGroup: null,
+        castsShadow: false,
+        alphaMask: false,
+        instanceCount: 1,
+        instanced: false,
+        entityId: undefined,
+        model: undefined,
+        hasMorph: false,
+        skinVbuf: undefined,
+        additive: false,
+        heroBindGroup: null,
+      };
+      this.drawPool[i] = d;
+    }
+    draws[i] = d;
+    return d;
+  }
+
+  /** The next pooled instancing candidate. The caller sets every field. */
+  private takeCandidate(): InstanceCandidate {
+    const i = this.candidateCount++;
+    let c = this.candidatePool[i];
+    if (!c) {
+      c = {
+        entityId: "",
+        meshKey: "",
+        mesh: null as unknown as MeshGpu,
+        entry: null as unknown as PipelineCacheEntry,
+        cacheKey: "",
+        matKind: "unlit",
+        worldMat: IDENTITY_M4,
+        color: DEFAULT_BASE_COLOR,
+        params: new Float64Array(4),
+        emissive: NO_EMISSIVE,
+        rimTint: 0,
+        paint: 0,
+      };
+      this.candidatePool[i] = c;
+    }
+    return c;
+  }
+
+  /** File a candidate under its pipeline variant + mesh (instance groups, first-seen order). */
+  private bucketCandidate(c: InstanceCandidate): void {
+    let byMesh = this.instanceBuckets.get(c.cacheKey);
+    if (!byMesh) {
+      byMesh = new Map();
+      this.instanceBuckets.set(c.cacheKey, byMesh);
+    }
+    let b = byMesh.get(c.meshKey);
+    if (!b) {
+      b = { key: `${c.cacheKey}|${c.meshKey}`, items: [], count: 0 };
+      byMesh.set(c.meshKey, b);
+    }
+    if (b.count === 0) this.activeBuckets[this.activeBucketCount++] = b;
+    b.items[b.count++] = c;
   }
 
   /** One instanced draw for every member of a group (same mesh + pipeline variant). */
-  private pushInstancedDraw(groupKey: string, items: InstanceCandidate[], shadowOn: boolean, draws: DrawRecord[]): void {
+  private pushInstancedDraw(groupKey: string, items: InstanceCandidate[], count: number, shadowOn: boolean, draws: DrawRecord[]): void {
     const first = items[0]!;
-    const entry = this.getPipelineFor(first.matKind, first.mesh.vertexStride, !!first.mesh.vcbuf, false, false, false, false, true);
+    const entry = this.getPipelineFor(first.matKind, first.mesh.vertexStride, !!first.mesh.vcbuf, false, false, false, false, true, false, false, first.params[2]! > 0, first.paint > 0);
     if (!entry) {
-      for (const c of items) this.pushSingleDraw(c, shadowOn, draws);
+      for (let i = 0; i < count; i++) this.pushSingleDraw(items[i]!, shadowOn, draws);
       return;
     }
     const instKey = entry.cacheKey;
     this.writeFrameUniform(entry, instKey);
     let g = this.instanceGroups.get(groupKey);
-    if (!g || g.capacity < items.length) {
+    if (!g || g.capacity < count) {
       g?.buf.destroy();
-      const capacity = instanceCapacity(items.length);
+      const capacity = instanceCapacity(count);
       const buf = this.device!.createBuffer({
         label: `instances/${groupKey}`,
         size: capacity * DRAW_RECORD_FLOATS * 4,
@@ -1127,29 +1523,37 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       };
       this.instanceGroups.set(groupKey, g);
     }
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; i < count; i++) {
       const c = items[i]!;
-      packDrawRecord(g.data, i, c.worldMat, c.color, c.params, c.emissive);
+      packDrawRecord(g.data, i, c.worldMat, c.color, c.params, c.emissive, c.rimTint, c.paint > 0 ? c.paint : 1);
     }
-    const n = items.length * DRAW_RECORD_FLOATS;
+    const n = count * DRAW_RECORD_FLOATS;
     // A still camera over an unchanged set uploads nothing.
-    if (g.uploadedCount !== items.length || !sameFloats(g.uploaded, g.data, n)) {
-      g.uploaded.set(g.data.subarray(0, n));
-      g.uploadedCount = items.length;
+    if (g.uploadedCount !== count || !sameFloats(g.uploaded, g.data, n)) {
+      // Copy element-wise: g.data.subarray() would allocate a view per upload.
+      const up = g.uploaded, src = g.data;
+      for (let i = 0; i < n; i++) up[i] = src[i]!;
+      g.uploadedCount = count;
       this.device!.queue.writeBuffer(g.buf, 0, g.data as unknown as BufferSource, 0, n);
     }
-    draws.push({
-      mesh: first.mesh,
-      entry,
-      cacheKey: instKey,
-      drawBindGroup: g.bindGroup,
-      hasSkinning: false,
-      morphBindGroup: null,
-      textureBindGroup: null,
-      castsShadow: shadowOn && first.matKind !== "unlit",
-      instanceCount: items.length,
-      instanced: true,
-    });
+    const d = this.takeDraw(draws);
+    d.mesh = first.mesh;
+    d.entry = entry;
+    d.cacheKey = instKey;
+    d.drawBindGroup = g.bindGroup;
+    d.hasSkinning = false;
+    d.morphBindGroup = null;
+    d.textureBindGroup = null;
+    d.castsShadow = shadowOn && first.matKind !== "unlit";
+    d.instanceCount = count;
+    d.instanced = true;
+    d.alphaMask = false;
+    d.entityId = undefined;
+    d.model = undefined;
+    d.hasMorph = false;
+    d.skinVbuf = undefined;
+    d.additive = false;
+    d.heroBindGroup = null;
   }
 
   private frameBindGroupFor(entry: PipelineCacheEntry): GPUBindGroup {
@@ -1476,10 +1880,40 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     }, passTimer ? passTimer.writes("gi") : undefined);
   }
 
+  /**
+   * Sky-shaped ambient and specular SH (ibl.ts) for the current gradient,
+   * frame ambient and ground bounce. They integrate the gradient over 256
+   * elevations (hundreds of small arrays), so they are recomputed only when
+   * one of those inputs changes; otherwise last frame's 12 + 12 floats stand.
+   */
+  private updateSkySh(ambient: Vec3): void {
+    const g = this.skyEnabled ? this.skyGradient : null;
+    const k = this.skyShInputs;
+    let changed = !this.skyShValid;
+    changed = putInput(k, 0, g ? 1 : 0) || changed;
+    if (g) {
+      changed = putInput(k, 1, g.zenith[0]) || changed; changed = putInput(k, 2, g.zenith[1]) || changed; changed = putInput(k, 3, g.zenith[2]) || changed;
+      changed = putInput(k, 4, g.horizon[0]) || changed; changed = putInput(k, 5, g.horizon[1]) || changed; changed = putInput(k, 6, g.horizon[2]) || changed;
+      changed = putInput(k, 7, g.horizonGlow[0]) || changed; changed = putInput(k, 8, g.horizonGlow[1]) || changed; changed = putInput(k, 9, g.horizonGlow[2]) || changed;
+      changed = putInput(k, 10, g.exponent) || changed; changed = putInput(k, 11, g.glowFalloff) || changed;
+    }
+    changed = putInput(k, 12, ambient[0]) || changed; changed = putInput(k, 13, ambient[1]) || changed; changed = putInput(k, 14, ambient[2]) || changed;
+    changed = putInput(k, 15, this.groundBounce) || changed;
+    if (!changed) return;
+    packSkyAmbient(this.skyShAmbient, 0, g, ambient, this.groundBounce);
+    packSkySpecular(this.skySpecularSh, 0, g, ambient, this.groundBounce);
+    // A NaN input never compares equal, so it recomputes every frame (as before).
+    this.skyShValid = true;
+  }
+
   /** World AABBs (+ base colour) of lit, rigid meshes near `center`, nearest first. */
   private collectGiBoxes(scene: Scene, center: Vec3, radius: number, groundY: number): GiBox[] {
     const wt = scene.worldTransforms();
-    const found: Array<GiBox & { d: number }> = [];
+    // Pooled boxes: GiProbes.setBoxes copies the values out, so the same
+    // objects can be refilled every refresh.
+    const found = this.giFound;
+    let n = 0;
+    const pool = this.giPool;
     for (const e of scene.entities.values()) {
       const m = e.components[Tag.Mesh];
       if (!m || !m.visible || e.components[Tag.Skin] || e.id.endsWith(".shadow")) continue;
@@ -1489,36 +1923,42 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       if (!mesh?.bounds) continue;
       const idx = wt.indexById.get(e.id);
       if (idx === undefined) continue;
-      const w = wt.worldMatrices.subarray(idx * 16, idx * 16 + 16);
+      const w = worldMatrixView(wt, idx);
       const b = mesh.bounds;
-      const c = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
-      const h = [(b.max[0] - b.min[0]) / 2, (b.max[1] - b.min[1]) / 2, (b.max[2] - b.min[2]) / 2];
+      const c0 = (b.min[0] + b.max[0]) / 2, c1 = (b.min[1] + b.max[1]) / 2, c2 = (b.min[2] + b.max[2]) / 2;
+      const h0 = (b.max[0] - b.min[0]) / 2, h1 = (b.max[1] - b.min[1]) / 2, h2 = (b.max[2] - b.min[2]) / 2;
       // Arvo's AABB transform: centre by the matrix, extent by |rotation·scale|.
-      const wc: Vec3 = [
-        w[0]! * c[0]! + w[4]! * c[1]! + w[8]! * c[2]! + w[12]!,
-        w[1]! * c[0]! + w[5]! * c[1]! + w[9]! * c[2]! + w[13]!,
-        w[2]! * c[0]! + w[6]! * c[1]! + w[10]! * c[2]! + w[14]!,
-      ];
-      const we: Vec3 = [
-        Math.abs(w[0]!) * h[0]! + Math.abs(w[4]!) * h[1]! + Math.abs(w[8]!) * h[2]!,
-        Math.abs(w[1]!) * h[0]! + Math.abs(w[5]!) * h[1]! + Math.abs(w[9]!) * h[2]!,
-        Math.abs(w[2]!) * h[0]! + Math.abs(w[6]!) * h[1]! + Math.abs(w[10]!) * h[2]!,
-      ];
+      const wc0 = w[0]! * c0 + w[4]! * c1 + w[8]! * c2 + w[12]!;
+      const wc1 = w[1]! * c0 + w[5]! * c1 + w[9]! * c2 + w[13]!;
+      const wc2 = w[2]! * c0 + w[6]! * c1 + w[10]! * c2 + w[14]!;
+      const we0 = Math.abs(w[0]!) * h0 + Math.abs(w[4]!) * h1 + Math.abs(w[8]!) * h2;
+      const we1 = Math.abs(w[1]!) * h0 + Math.abs(w[5]!) * h1 + Math.abs(w[9]!) * h2;
+      const we2 = Math.abs(w[2]!) * h0 + Math.abs(w[6]!) * h1 + Math.abs(w[10]!) * h2;
       // The ground plane covers flat floor slabs.
-      if (wc[1] + we[1] <= groundY + 0.05) continue;
-      const d = Math.hypot(wc[0] - center[0], wc[2] - center[2]) - Math.max(we[0], we[2]);
+      if (wc1 + we1 <= groundY + 0.05) continue;
+      const d = Math.hypot(wc0 - center[0], wc2 - center[2]) - Math.max(we0, we2);
       if (d > radius) continue;
-      const mat = mesh.pbrFactors && kind === "pbr" ? { kind: "pbr", ...mesh.pbrFactors } : m.material;
-      const col = colorOfMaterial(mat);
-      found.push({
-        min: [wc[0] - we[0], wc[1] - we[1], wc[2] - we[2]],
-        max: [wc[0] + we[0], wc[1] + we[1], wc[2] + we[2]],
-        albedo: [Math.min(col[0], 0.9), Math.min(col[1], 0.9), Math.min(col[2], 0.9)],
-        d,
-      });
+      // A glTF mesh's own PBR factors win over the entity material (as in the draw).
+      const col = mesh.pbrFactors && kind === "pbr" ? (mesh.pbrFactors.baseColor || DEFAULT_BASE_COLOR) : colorOfMaterial(m.material);
+      let box = pool[n];
+      if (!box) {
+        box = { min: [0, 0, 0], max: [0, 0, 0], albedo: [0, 0, 0], d: 0 };
+        pool[n] = box;
+      }
+      box.min[0] = wc0 - we0; box.min[1] = wc1 - we1; box.min[2] = wc2 - we2;
+      box.max[0] = wc0 + we0; box.max[1] = wc1 + we1; box.max[2] = wc2 + we2;
+      box.albedo[0] = Math.min(col[0], 0.9); box.albedo[1] = Math.min(col[1], 0.9); box.albedo[2] = Math.min(col[2], 0.9);
+      box.d = d;
+      found[n++] = box;
     }
-    found.sort((a, b) => a.d - b.d);
-    return found.slice(0, MAX_GI_BOXES);
+    // Stable by distance, like Array.prototype.sort (which copies the array
+    // into a temporary on every call); the top MAX_GI_BOXES go out.
+    mergeSortByD(found, n, this.giSortTmp);
+    const out = this.giOut;
+    const m = Math.min(n, MAX_GI_BOXES);
+    for (let i = 0; i < m; i++) out[i] = found[i]!;
+    if (out.length !== m) out.length = m;
+    return out;
   }
 
   private prepareNaturalLight(encoder: GPUCommandEncoder, scene: Scene, camPos: Vec3, lights: FrameLights, passTimer: PassTimestampSession | null, dt: number): NaturalFrame | null {
@@ -1533,7 +1973,20 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       else env.setEquirect(null);
       this.envDirty = true;
     }
-    const key = `${n.sunDir.map((v) => v.toFixed(3)).join(",")}|${n.turbidity}|${n.cloudCover}|${n.groundAlbedo}|${n.skyIntensity}|${hdr ? "hdr" : "sky"}`;
+    // The key string (rounded sun direction + atmosphere) is rebuilt only when
+    // one of its inputs changed; building it every frame was a dozen strings.
+    const ki = this.skyKeyInputs;
+    let keyChanged = this.skyKeyString === "";
+    keyChanged = putInput(ki, 0, n.sunDir[0]) || keyChanged;
+    keyChanged = putInput(ki, 1, n.sunDir[1]) || keyChanged;
+    keyChanged = putInput(ki, 2, n.sunDir[2]) || keyChanged;
+    keyChanged = putInput(ki, 3, n.turbidity) || keyChanged;
+    keyChanged = putInput(ki, 4, n.cloudCover) || keyChanged;
+    keyChanged = putInput(ki, 5, n.groundAlbedo) || keyChanged;
+    keyChanged = putInput(ki, 6, n.skyIntensity) || keyChanged;
+    keyChanged = putInput(ki, 7, hdr ? 1 : 0) || keyChanged;
+    if (keyChanged) this.skyKeyString = `${n.sunDir.map((v) => v.toFixed(3)).join(",")}|${n.turbidity}|${n.cloudCover}|${n.groundAlbedo}|${n.skyIntensity}|${hdr ? "hdr" : "sky"}`;
+    const key = this.skyKeyString;
     if (key !== this.skyModelKey || !this.skyModel) {
       this.skyModel = buildSkyModel({ sunDir: n.sunDir, turbidity: n.turbidity, cloudCover: n.cloudCover, groundAlbedo: n.groundAlbedo });
       this.skyHorizontalLux = luminance(horizontalSkyIlluminance(this.skyModel, 16, 32)) * n.skyIntensity;
@@ -1578,15 +2031,25 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       const sd = hdr.sun?.dir ?? [0, 1, 0];
       const k = s * hdr.scale;
       const e = hdr.sun?.illuminance ?? [0, 0, 0];
-      lights.key = { dir: [-sd[0], -sd[1], -sd[2]], radiance: [e[0] * k, e[1] * k, e[2] * k] };
+      setDirLight(this.naturalKey, -sd[0], -sd[1], -sd[2], e[0] * k, e[1] * k, e[2] * k);
     } else {
-      lights.key = { dir: [-model.sunDir[0], -model.sunDir[1], -model.sunDir[2]], radiance: [model.sunIlluminance[0] * s, model.sunIlluminance[1] * s, model.sunIlluminance[2] * s] };
+      setDirLight(this.naturalKey, -model.sunDir[0], -model.sunDir[1], -model.sunDir[2], model.sunIlluminance[0] * s, model.sunIlluminance[1] * s, model.sunIlluminance[2] * s);
     }
-    lights.extraDirectional = [];
+    lights.key = this.naturalKey;
+    // collectSceneLightsInto restores its own (pooled) arrays on the next frame.
+    lights.extraDirectional = NO_DIRECTIONAL;
     lights.ambient = null;
-    for (const l of lights.local) l.radiance = [l.radiance[0] * n.localLightScale, l.radiance[1] * n.localLightScale, l.radiance[2] * n.localLightScale];
+    // The local lights' radiance arrays belong to the light scratch: scale in place.
+    for (const l of lights.local) {
+      const r = l.radiance as [number, number, number];
+      r[0] = r[0] * n.localLightScale; r[1] = r[1] * n.localLightScale; r[2] = r[2] * n.localLightScale;
+    }
 
-    const horizon = hdr ? hdr.horizon : EnvironmentLighting.horizonRadiance(model);
+    if (!hdr && this.horizonModel !== model) {
+      this.horizonCached = EnvironmentLighting.horizonRadiance(model);
+      this.horizonModel = model;
+    }
+    const horizon = hdr ? hdr.horizon : this.horizonCached;
     const pre = this.preExposure;
     packSkyModel(this.skyPacked, 0, model, [pre * wb[0], pre * wb[1], pre * wb[2]], hdr ? 1 : 0, hdr ? hdr.scale * n.skyIntensity : n.skyIntensity);
     this.physicalSky?.setSkyModel(this.skyPacked);
@@ -1659,6 +2122,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       sampleCount: this.sampleCount,
       depthFormat: "depth24plus",
     });
+    this.particlePass.coverageAlpha = !!this.stylize?.ink;
     return this.particlePass.attach(id, options, base);
   }
 
@@ -1817,11 +2281,46 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     instanced = false,
     alphaMask = false,
     doubleSided = false,
+    rimIn = false,
+    paintIn = false,
+    inkIn = false,
+    additiveIn = false,
+    fillIn = false,
+    heroIn = false,
+    multiplyIn = false,
   ): PipelineCacheEntry | null {
     if (!this.device || !this.factory) return null;
     // Splat materials use a separate point pipeline that doesn't run through
     // pipeline-factory; phase 9 falls back to unlit so the entity still draws.
     const safeKind = materialKind === "splat" ? "unlit" : materialKind;
+    const natural = this.natural !== null;
+    const pcss = !!(this.shadowSettings && this.shadowSettings.pcss > 0);
+    // Signboard paint (material paint): its own variant; it replaces cel lighting on that material.
+    // Hero characters (material hero): their own fragment stage (hero-shading.ts), which carries
+    // rim / fill itself and replaces toon / paint lighting; textured PBR without morph targets only.
+    const hero = heroIn && safeKind === "pbr" && hasPbrBaseColorTexture && !hasMorphTargets && !instanced && !additiveIn;
+    const paint = paintIn && safeKind === "pbr" && !hero;
+    // Cel lighting (setStylize({ cel })): the toon variant of the PBR shader.
+    const toon = safeKind === "pbr" && this.stylize !== null && this.stylize.cel !== null && !paint && !hero;
+    // Rim light (material rim): its own variant, so materials without one compile as before.
+    const rim = rimIn && safeKind === "pbr" && !alphaMask && !hero;
+    // Ink hull (material ink): the "outline" kind's world-space variant.
+    const ink = inkIn && safeKind === "outline";
+    // Additive unlit (material blend "add"): its own variant (blend state, no depth write).
+    const additive = additiveIn && safeKind === "unlit";
+    // Multiply unlit (material blend "multiply"): its own variant (contact shadows), drawn with the additive ones.
+    const multiply = multiplyIn && safeKind === "unlit" && !additive;
+    // Character light (material fill): its own variant, never alpha-masked (params.z is the cutoff there).
+    const fill = fillIn && safeKind === "pbr" && !alphaMask && !hero;
+    // Called for every visible entity every frame: look the entry up by a
+    // number built from the same inputs as pipelineKeyString (no key object,
+    // no string), and only fall through to the string cache on a miss.
+    const fast = fastPipelineKey(safeKind, vertexStride, this.sampleCount, hasVertexColors, hasMorphTargets,
+      hasPbrBaseColorTexture, hasPbrMetallicRoughnessTexture, hasPbrNormalTexture, instanced, alphaMask, doubleSided, natural, pcss, toon, rim, paint, ink, additive, fill, hero, multiply);
+    if (fast >= 0) {
+      const hit = this.pipelineFastCache.get(fast);
+      if (hit) return hit;
+    }
     const key: PipelineKey = {
       materialKind: safeKind,
       vertexStride,
@@ -1835,12 +2334,23 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       ...(alphaMask ? { alphaMask: true } : {}),
       ...(doubleSided ? { doubleSided: true } : {}),
       // Natural-light / PCSS code is compiled only into pipelines that use it.
-      ...(this.natural ? { natural: true } : {}),
-      ...(this.shadowSettings && this.shadowSettings.pcss > 0 ? { pcss: true } : {}),
+      ...(natural ? { natural: true } : {}),
+      ...(pcss ? { pcss: true } : {}),
+      ...(toon ? { toon: true } : {}),
+      ...(rim ? { rim: true } : {}),
+      ...(paint ? { paint: true } : {}),
+      ...(ink ? { ink: true } : {}),
+      ...(additive ? { additive: true } : {}),
+      ...(fill ? { fill: true } : {}),
+      ...(hero ? { hero: true } : {}),
+      ...(multiply ? { multiply: true } : {}),
     };
     const cacheKey = pipelineKeyString(key);
     let entry = this.pipelineCache.get(cacheKey);
-    if (entry) return entry;
+    if (entry) {
+      if (fast >= 0) this.pipelineFastCache.set(fast, entry);
+      return entry;
+    }
 
     const compiled = this.factory.get(key);
     const frameBuf = this.device.createBuffer({
@@ -1859,6 +2369,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     });
     entry = { compiled, cacheKey, frameBuf, frameBindGroup, shadowGen: this.shadowGen };
     this.pipelineCache.set(cacheKey, entry);
+    if (fast >= 0) this.pipelineFastCache.set(fast, entry);
     return entry;
   }
 
@@ -1880,6 +2391,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     this.depthViewCached = this.depthTexture.createView();
     if (this.sampleCount === 4) {
       this.msaaTexture?.destroy();
+      this.msaaView = null;
       this.msaaTexture = this.device.createTexture({
         size: { width: iw, height: ih },
         format: "rgba16float",
@@ -1890,6 +2402,9 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     this.postRunner?.resize(w, h, iw, ih);
     if (this.temporalActive()) this.temporal!.resize(w, h, iw, ih);
     this.taaHistoryValid = false;
+    // New targets: TAA history and accumulated AO start over, so a host that skips
+    // still frames must render until they settle again.
+    this.contentGeneration++;
     // Scene-colour copy for water refraction. Only allocated while a water
     // pass exists, so a scene without water carries no extra full-resolution
     // texture. Must match the HDR target's format: it is a straight
@@ -1931,6 +2446,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     const m = this.meshes.get(name);
     if (!m) return;
     this.meshes.delete(name);
+    this.contentGeneration++;
     m.vbuf.destroy();
     m.ibuf.destroy();
     m.vbufSkinned?.destroy();
@@ -2050,6 +2566,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       if (data.pbrMaterial.doubleSided) meshGpu.doubleSided = true;
     }
     this.meshes.set(name, meshGpu);
+    this.contentGeneration++;
   }
 
   /**
@@ -2064,7 +2581,13 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     return this.uploadPbrTextures(meshName, { baseColor: source });
   }
 
-  /** Upload any native glTF PBR texture channels currently available. */
+  /**
+   * Upload any native glTF PBR texture channels currently available. `opts` (hero characters,
+   * opt-in): `mipmaps` builds the full mip chain (downsampled by the browser, high quality) so a
+   * detailed texture does not shimmer when small on screen; `raw` decodes without premultiplying
+   * alpha or converting colour spaces, which an ORM texture with a skin mask in its alpha needs.
+   * Without `opts` the textures upload exactly as before (one level, browser defaults).
+   */
   async uploadPbrTextures(
     meshName: string,
     sources: {
@@ -2072,6 +2595,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       metallicRoughness?: { bytes?: Uint8Array; mimeType?: string; uri?: string };
       normal?: { bytes?: Uint8Array; mimeType?: string; uri?: string };
     },
+    opts: { mipmaps?: boolean; raw?: boolean } = {},
   ): Promise<boolean> {
     if (!this.device || !this.pbrSampler) return false;
     const device = this.device;
@@ -2092,10 +2616,13 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       } else {
         return null;
       }
-      const bitmap = await createImageBitmap(blob);
+      const decode: ImageBitmapOptions | undefined = opts.raw ? { premultiplyAlpha: "none", colorSpaceConversion: "none" } : undefined;
+      const bitmap = decode ? await createImageBitmap(blob, decode) : await createImageBitmap(blob);
+      const levels = opts.mipmaps ? mipLevelCountFor(bitmap.width, bitmap.height) : 1;
       const texture = device.createTexture({
         size: { width: bitmap.width, height: bitmap.height },
         format,
+        ...(levels > 1 ? { mipLevelCount: levels } : {}),
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
       });
       device.queue.copyExternalImageToTexture(
@@ -2103,6 +2630,16 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         { texture },
         { width: bitmap.width, height: bitmap.height },
       );
+      // Mip chain: each level downsampled from the one above it by the browser's high-quality resize.
+      let prev = bitmap;
+      for (let l = 1; l < levels; l++) {
+        const w = Math.max(1, bitmap.width >> l), h = Math.max(1, bitmap.height >> l);
+        const next = await createImageBitmap(prev, { ...decode, resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
+        device.queue.copyExternalImageToTexture({ source: next }, { texture, mipLevel: l }, { width: w, height: h });
+        if (prev !== bitmap) prev.close();
+        prev = next;
+      }
+      if (prev !== bitmap) prev.close();
       bitmap.close();
       return texture;
     };
@@ -2133,7 +2670,37 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     }
     mesh.pbrTextureBindGroups?.clear();
     delete mesh.shadowMaskBindGroup;
+    this.contentGeneration++;
     return uploaded;
+  }
+
+  /**
+   * Cap on device pixels per CSS pixel for the canvas backing store (default
+   * 3). The renderer sizes its canvas to clientWidth × min(devicePixelRatio,
+   * cap) whenever the page lays out; lowering the cap is the biggest single
+   * GPU saving on a phone (2 instead of 3 is 44% of the pixels). Applies at
+   * once and survives later resizes.
+   */
+  setMaxPixelRatio(cap: number): void {
+    if (!Number.isFinite(cap) || cap <= 0) return;
+    const next = Math.min(4, Math.max(0.5, cap));
+    if (next === this.maxPixelRatio) return;
+    this.maxPixelRatio = next;
+    this.autosizeCanvas();
+  }
+
+  getMaxPixelRatio(): number {
+    return this.maxPixelRatio;
+  }
+
+  /**
+   * Bumped whenever GPU content changes outside the scene graph (a mesh or
+   * texture finishes uploading, a mesh is released, render targets are
+   * recreated on a resize or quality change). Hosts that skip frames
+   * while nothing moves (FramePacer) fold it into their change signature.
+   */
+  get contentVersion(): number {
+    return this.contentGeneration;
   }
 
   /** Resize the canvas and recreate depth/MSAA targets. */
@@ -2279,8 +2846,9 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     if (!c || typeof c.clientWidth !== "number") return;
     const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
     // Clamp DPR for very-high-DPI displays — past ~3 you hit pipeline-cost
-    // cliffs without proportional visual gain. Two-decimal cap is plenty.
-    const dprC = Math.min(dpr, 3);
+    // cliffs without proportional visual gain. Hosts lower the cap on slower
+    // devices (setMaxPixelRatio); 3 is the default.
+    const dprC = Math.min(dpr, this.maxPixelRatio);
     const w = Math.max(1, Math.round(c.clientWidth * dprC));
     const h = Math.max(1, Math.round(c.clientHeight * dprC));
     if (c.width === w && c.height === h) return;
@@ -2330,15 +2898,17 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     }
     m4Mul(camVP, camProj, camView);
 
-    const lightDir = opts.lightDir ?? [-0.4, -1.0, -0.2];
-    const ambient = opts.ambient ?? (this.iblEnabled
-      ? [
-          this.iblIrradiance[0] * this.iblIntensity,
-          this.iblIrradiance[1] * this.iblIntensity,
-          this.iblIrradiance[2] * this.iblIntensity,
-        ]
-      : [0.18, 0.18, 0.22]);
-    let fogColor: Vec3 = opts.fogColor ?? opts.clearColor ?? [0, 0, 0];
+    const lightDir = opts.lightDir ?? DEFAULT_LIGHT_DIR;
+    let ambient: Vec3;
+    if (opts.ambient) ambient = opts.ambient;
+    else if (this.iblEnabled) {
+      const a = this.ambientScratch;
+      a[0] = this.iblIrradiance[0] * this.iblIntensity;
+      a[1] = this.iblIrradiance[1] * this.iblIntensity;
+      a[2] = this.iblIrradiance[2] * this.iblIntensity;
+      ambient = a;
+    } else ambient = DEFAULT_AMBIENT;
+    let fogColor: Vec3 = opts.fogColor ?? opts.clearColor ?? NO_EMISSIVE;
     const fogDensity = opts.fogDensity ?? 0;
 
     const encoder = this.device.createCommandEncoder();
@@ -2362,9 +2932,18 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         const mesh = this.meshes.get(meshName);
         if (!mesh || !mesh.vbufSkinned || !mesh.vAttrsBuf || !mesh.vertexCountBuf) continue;
         if (mesh.vertexStride !== 6 && mesh.vertexStride !== 8) continue;
-        const computePipeline = mesh.vertexStride === 8
-          ? this.skinComputeUvPipeline
-          : this.skinComputePipeline;
+        // Dual-quaternion skinning is opt-in per entity (SkinComponent.dualQuat); its pipelines
+        // are compiled on first use, so a scene without it builds exactly what it always did.
+        const dq = skinComp.dualQuat === true;
+        if (dq && !this.skinComputeDqPipeline) {
+          this.skinComputeDqPipeline = this.device.createComputePipeline({ layout: "auto", compute: { module: this.device.createShaderModule({ label: "skin/dq", code: SKINNING_COMPUTE_DQ_WGSL }), entryPoint: "main" } });
+          this.skinComputeDqUvPipeline = this.device.createComputePipeline({ layout: "auto", compute: { module: this.device.createShaderModule({ label: "skin/dq-uv", code: SKINNING_COMPUTE_DQ_WGSL_UV }), entryPoint: "main" } });
+        }
+        const computePipeline = dq
+          ? (mesh.vertexStride === 8 ? this.skinComputeDqUvPipeline : this.skinComputeDqPipeline)
+          : mesh.vertexStride === 8
+            ? this.skinComputeUvPipeline
+            : this.skinComputePipeline;
         if (!computePipeline) continue;
         if (computePipeline !== activePipeline) {
           computePass.setPipeline(computePipeline);
@@ -2372,10 +2951,10 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         }
 
         let entry = this.skinCache.get(e.id);
-        if (!entry || entry.meshName !== meshName) {
+        if (!entry || entry.meshName !== meshName || entry.dq !== dq) {
           if (entry) destroySkinEntry(entry);
           const boneBuf = this.device.createBuffer({
-            size: skinComp.jointEntities.length * 64,
+            size: dq ? dqBoneFloats(skinComp.jointEntities.length) * 4 : skinComp.jointEntities.length * 64,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
           });
           const out = this.device.createBuffer({
@@ -2394,8 +2973,9 @@ export class WebGpuLiveRenderer implements LiveRenderer {
               { binding: 4, resource: { buffer: mesh.vertexCountBuf } },
             ]
           });
-          const packed = new Float32Array(skinComp.jointEntities.length * 16);
-          entry = { meshName, boneBuf, bindGroup, packed, out, prevValid: false, frame: this.skinFrame };
+          const packed = new Float32Array(dq ? dqBoneFloats(skinComp.jointEntities.length) : skinComp.jointEntities.length * 16);
+          entry = { meshName, boneBuf, bindGroup, packed, out, prevValid: false, frame: this.skinFrame, dq };
+          if (dq) entry.mats = new Float32Array(skinComp.jointEntities.length * 16);
           this.skinCache.set(e.id, entry);
         }
         entry.frame = this.skinFrame;
@@ -2407,8 +2987,14 @@ export class WebGpuLiveRenderer implements LiveRenderer {
           scene,
           jointEntityIds: skinComp.jointEntities,
           inverseBindMatrices: skinComp.inverseBindMatrices,
-          out: entry.packed,
+          out: dq ? entry.mats! : entry.packed,
         });
+        if (dq) {
+          // Skin in model space (the root's possibly non-uniform scale factored out), root after.
+          const wtr = scene.worldTransforms();
+          const ri = wtr.indexById.get(skinComp.rootEntity);
+          packSkinDualQuats(entry.mats!, skinComp.jointEntities.length, ri === undefined ? null : worldMatrixView(wtr, ri), entry.packed);
+        }
         this.device.queue.writeBuffer(entry.boneBuf, 0, entry.packed as BufferSource);
 
         computePass.setBindGroup(0, entry.bindGroup);
@@ -2442,7 +3028,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     }
 
     // ─── Lights + per-entity draw prep (shared by shadow + main pass) ───
-    const lights = collectSceneLights(scene, lightDir, camPos as Vec3);
+    const lights = collectSceneLightsInto(scene, lightDir, camPos as Vec3, this.lightScratch);
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const naturalDt = opts.dt ?? (this.lastNaturalFrameMs > 0 ? Math.min(0.1, (nowMs - this.lastNaturalFrameMs) / 1000) : 1 / 60);
     this.lastNaturalFrameMs = nowMs;
@@ -2460,15 +3046,17 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     frameScratch[24] = camPos[0]; frameScratch[25] = camPos[1]; frameScratch[26] = camPos[2]; frameScratch[27] = 1;
     frameScratch[28] = fogColor[0]; frameScratch[29] = fogColor[1]; frameScratch[30] = fogColor[2];
     frameScratch[31] = natural && this.natural!.legacyFog === "off" ? 0 : fogDensity;
-    if (this.skyAmbient) {
+    // Under natural light both blocks are zeroed below, so skip them there.
+    if ((this.skyAmbient || this.skySpecular) && !natural) this.updateSkySh(frameAmbient as Vec3);
+    if (this.skyAmbient && !natural) {
       // Shape from the visible sky gradient (a neutral dome when the sky is
       // off), level from the frame ambient, so the scene's exposure holds.
-      packSkyAmbient(frameScratch, FRAME_LAYOUT.ambientSH, this.skyEnabled ? this.skyGradient : null, frameAmbient as Vec3, this.groundBounce);
+      frameScratch.set(this.skyShAmbient, FRAME_LAYOUT.ambientSH);
     } else {
       frameScratch.fill(0, FRAME_LAYOUT.ambientSH, FRAME_LAYOUT.ambientSH + 12);
     }
-    if (this.skySpecular) {
-      packSkySpecular(frameScratch, FRAME_LAYOUT.skySpecSH, this.skyEnabled ? this.skyGradient : null, frameAmbient as Vec3, this.groundBounce);
+    if (this.skySpecular && !natural) {
+      frameScratch.set(this.skySpecularSh, FRAME_LAYOUT.skySpecSH);
     } else {
       frameScratch.fill(0, FRAME_LAYOUT.skySpecSH, FRAME_LAYOUT.skySpecSH + 12);
     }
@@ -2516,48 +3104,64 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       // Fit each cascade to a sphere in front of the camera. camView row 2 is
       // the camera's +Z (backward), so forward = −(m[2], m[6], m[10]).
       const mapSize = this.shadowSettings!.mapSize;
-      const spheres = cascadeSpheres(this.shadowRange, this.shadowFarScale);
-      const fit = (i: number, out: Float32Array): Float32Array => {
-        const s = spheres[i]!;
-        const center: Vec3 = [
-          camPos[0] - camView[2]! * s.centerDist,
-          camPos[1] - camView[6]! * s.centerDist,
-          camPos[2] - camView[10]! * s.centerDist,
-        ];
-        return fitDirectionalShadow(lights.key.dir, center, s.radius, mapSize, out);
-      };
-      shadowVP = fit(0, this.shadowFitScratch);
-      const texelWorld = (2 * spheres[0]!.radius) / mapSize;
-      let far: ShadowUniform["far"];
+      // Same spheres as cascadeSpheres(range, farScale), without the arrays.
+      const r0 = this.shadowRange * 0.5;
+      const r1 = this.shadowRange * this.shadowFarScale * 0.5;
+      const center = this.shadowCenter;
+      center[0] = camPos[0] - camView[2]! * r0;
+      center[1] = camPos[1] - camView[6]! * r0;
+      center[2] = camPos[2] - camView[10]! * r0;
+      shadowVP = fitDirectionalShadow(lights.key.dir, center, r0, mapSize, this.shadowFitScratch);
+      const texelWorld = (2 * r0) / mapSize;
+      const su = this.shadowU;
+      su.enabled = true;
+      su.viewProj = shadowVP;
+      su.texelSize = 1 / mapSize;
+      su.depthBias = 0.0006;
+      su.normalOffset = texelWorld * 1.5;
+      su.pcfTaps = this.shadowSettings!.pcfTaps;
       if (this.shadowSettings!.cascades === 2) {
-        shadowVP2 = fit(1, this.shadowFitScratch2);
-        const texelWorld2 = (2 * spheres[1]!.radius) / mapSize;
-        far = { viewProj: shadowVP2, texelSize: 1 / mapSize, depthBias: 0.0006, normalOffset: texelWorld2 * 1.5, blend: 0.15 };
+        center[0] = camPos[0] - camView[2]! * r1;
+        center[1] = camPos[1] - camView[6]! * r1;
+        center[2] = camPos[2] - camView[10]! * r1;
+        shadowVP2 = fitDirectionalShadow(lights.key.dir, center, r1, mapSize, this.shadowFitScratch2);
+        const texelWorld2 = (2 * r1) / mapSize;
+        const far = this.shadowFar;
+        far.viewProj = shadowVP2;
+        far.texelSize = 1 / mapSize;
+        far.depthBias = 0.0006;
+        far.normalOffset = texelWorld2 * 1.5;
+        far.blend = 0.15;
+        su.far = far;
+      } else {
+        (su as { far?: unknown }).far = undefined; // packFrameLights tests it for truthiness
       }
       const pcssTaps = this.shadowSettings!.pcss;
-      packFrameLights(frameScratch, lights, {
-        enabled: true,
-        viewProj: shadowVP,
-        texelSize: 1 / mapSize,
-        depthBias: 0.0006,
-        normalOffset: texelWorld * 1.5,
-        pcfTaps: this.shadowSettings!.pcfTaps,
-        ...(far ? { far } : {}),
-        ...(pcssTaps > 0 ? {
-          soft: {
-            tanLight: Math.tan(((this.shadowLightAngleDeg / 2) * Math.PI) / 180) * this.shadowSoftness,
-            worldSize: 2 * spheres[0]!.radius,
-            worldSizeFar: 2 * spheres[1]!.radius,
-            taps: pcssTaps,
-            // Rotate the pattern per frame only when TAA can integrate it;
-            // otherwise keep the uniform bytes still (no per-frame upload).
-            frame: temporalOn ? this.shadowFrame++ : 0,
-            searchHeight: 16,
-          },
-        } : {}),
-      });
+      if (pcssTaps > 0) {
+        const soft = this.shadowSoftU;
+        soft.tanLight = Math.tan(((this.shadowLightAngleDeg / 2) * Math.PI) / 180) * this.shadowSoftness;
+        soft.worldSize = 2 * r0;
+        soft.worldSizeFar = 2 * r1;
+        soft.taps = pcssTaps;
+        // Rotate the pattern per frame only when TAA can integrate it;
+        // otherwise keep the uniform bytes still (no per-frame upload).
+        soft.frame = temporalOn ? this.shadowFrame++ : 0;
+        soft.searchHeight = 16;
+        su.soft = soft;
+      } else {
+        (su as { soft?: unknown }).soft = undefined;
+      }
+      packFrameLights(frameScratch, lights, su);
     } else {
       packFrameLights(frameScratch, lights, null);
+    }
+    // Cel lighting: slots packFrameLights zeroes every frame and only the toon variant reads
+    // (counts.w = bands, shadowSoft2.z = band softness, shadowSoft2.w = ambient flatten).
+    const cel = this.stylize?.cel;
+    if (cel) {
+      frameScratch[FRAME_LAYOUT.counts + 3] = cel.bands;
+      frameScratch[FRAME_LAYOUT.shadowSoft2 + 2] = cel.softness;
+      frameScratch[FRAME_LAYOUT.shadowSoft2 + 3] = cel.flatten;
     }
 
     const wt = scene.worldTransforms();
@@ -2567,7 +3171,12 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     const frameWritten = this.frameWritten;
     frameWritten.clear();
     const draws = this.drawList;
-    draws.length = 0;
+    this.drawCount = 0;
+    this.inkCount = 0;
+    // A frame that threw part-way must not leak its candidates into this one.
+    for (let i = 0; i < this.activeBucketCount; i++) this.activeBuckets[i]!.count = 0;
+    this.activeBucketCount = 0;
+    this.candidateCount = 0;
 
     for (const e of scene.entities.values()) {
       const meshComp = e.components[Tag.Mesh];
@@ -2608,7 +3217,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
 
       const worldIdx = wt.indexById.get(e.id);
       if (worldIdx === undefined) continue;
-      const worldMat = wt.worldMatrices.subarray(worldIdx * 16, worldIdx * 16 + 16);
+      const worldMat = worldMatrixView(wt, worldIdx);
 
       // Skinned meshes already bake the instance's world placement into their
       // vertices: buildBoneMatricesGltf multiplies each joint's *world* matrix
@@ -2630,6 +3239,19 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       // glTF MASK needs the base-colour alpha; until it decodes the mesh draws opaque.
       const alphaMask = hasPbrBaseColorTexture && mesh.alphaCutoff !== undefined;
       const doubleSided = matKind === "pbr" && mesh.doubleSided === true;
+      // Rim light comes from the ENTITY material even when a glTF mesh's own factors replace its colour.
+      const rimK = matKind === "pbr" && !alphaMask ? rimOf(meshComp.material as unknown as Record<string, unknown>) : 0;
+      // Signboard paint and ink (opt-in, phase 5): 0 for every material that does not ask.
+      const paintK = matKind === "pbr" ? paintOf(meshComp.material as unknown as Record<string, unknown>) : 0;
+      const inkK = matKind === "pbr" && !hasMorphTargets ? inkOf(meshComp.material as unknown as Record<string, unknown>) : 0;
+      // Additive unlit (opt-in): false for every material that does not ask.
+      const additiveK = matKind === "unlit" && (meshComp.material as { blend?: unknown }).blend === "add";
+      // Multiply unlit (opt-in contact shadows): false for every material that does not ask.
+      const multiplyK = matKind === "unlit" && (meshComp.material as { blend?: unknown }).blend === "multiply";
+      // Character light (opt-in): 0 for every material that does not ask; never instanced.
+      const fillK = matKind === "pbr" && !alphaMask ? fillOf(meshComp.material as unknown as Record<string, unknown>) : 0;
+      // Hero characters (opt-in material hero): null for every material that does not ask.
+      const heroRes = matKind === "pbr" && hasPbrBaseColorTexture && !hasMorphTargets ? heroOf(meshComp.material as unknown as Record<string, unknown>, hasPbrMetallicRoughnessTexture) : null;
       const entry = this.getPipelineFor(
         matKind,
         mesh.vertexStride,
@@ -2641,8 +3263,16 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         false,
         alphaMask,
         doubleSided,
+        rimK > 0,
+        paintK > 0,
+        false,
+        additiveK,
+        fillK > 0,
+        heroRes !== null,
+        multiplyK,
       );
       if (!entry) continue;
+      if (inkK > 0) this.queueInk(e.id, mesh, skinEntry ? skinEntry.out : undefined, skinEntry ? IDENTITY_M4 : worldMat, meshComp.material as unknown as Record<string, unknown>, inkK);
 
       const pipelineKind = entry.compiled.key.materialKind;
       const cacheKey = entry.cacheKey;
@@ -2652,28 +3282,31 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       // they belong to the mesh, not the entity). Decide after the loop, once
       // the group sizes are known.
       if (
-        this.instancingEnabled &&
+        this.instancingEnabled && !additiveK && !multiplyK &&
         !hasSkinning && !hasMorphTargets &&
         !hasPbrBaseColorTexture && !hasPbrMetallicRoughnessTexture && !hasPbrNormalTexture &&
-        !alphaMask && !doubleSided &&
+        !alphaMask && !doubleSided && fillK <= 0 &&
         (pipelineKind === "pbr" || pipelineKind === "unlit" || pipelineKind === "cel") &&
         mesh.vertexStride !== 16
       ) {
-        const materialForDraw = mesh.pbrFactors && matKind === "pbr"
-          ? { kind: "pbr", ...mesh.pbrFactors }
-          : meshComp.material;
-        this.instanceCandidates.push({
-          entityId: e.id,
-          meshKey,
-          mesh,
-          entry,
-          cacheKey,
-          matKind,
-          worldMat,
-          color: colorOfMaterial(materialForDraw),
-          params: paramsOfMaterial(materialForDraw),
-          emissive: emissiveOfMaterial(materialForDraw),
-        });
+        // A glTF mesh's own PBR factors stand in for the entity material.
+        const pf = mesh.pbrFactors && matKind === "pbr" ? mesh.pbrFactors : null;
+        const src: unknown = pf ?? meshComp.material;
+        const c = this.takeCandidate();
+        c.entityId = e.id;
+        c.meshKey = meshKey;
+        c.mesh = mesh;
+        c.entry = entry;
+        c.cacheKey = cacheKey;
+        c.matKind = matKind;
+        c.worldMat = worldMat;
+        c.color = colorOfMaterial(src);
+        writeMaterialParams(c.params, 0, pf ? "pbr" : meshComp.material.kind, src);
+        c.params[2] = rimK;
+        c.emissive = emissiveOfMaterial(src);
+        c.rimTint = rimK > 0 ? rimTintOf(meshComp.material) : 0;
+        c.paint = paintK;
+        this.bucketCandidate(c);
         continue;
       }
 
@@ -2694,18 +3327,25 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         this.entityDrawCache.set(e.id, entityDraw);
       }
 
-      if (hasSkinning) m4Identity(drawScratch.subarray(0, 16) as unknown as Mat4);
+      if (hasSkinning) drawScratch.set(IDENTITY_M4, 0);
       else drawScratch.set(worldMat, 0);
-      const materialForDraw = mesh.pbrFactors && matKind === "pbr"
-        ? { kind: "pbr", ...mesh.pbrFactors }
-        : meshComp.material;
-      const color = colorOfMaterial(materialForDraw);
-      drawScratch[16] = color[0]; drawScratch[17] = color[1]; drawScratch[18] = color[2]; drawScratch[19] = 1;
-      const params = paramsOfMaterial(materialForDraw);
-      if (alphaMask) params[2] = mesh.alphaCutoff!;
-      drawScratch[20] = params[0]; drawScratch[21] = params[1]; drawScratch[22] = params[2]; drawScratch[23] = params[3];
-      const emissive = emissiveOfMaterial(materialForDraw);
-      drawScratch[24] = emissive[0]; drawScratch[25] = emissive[1]; drawScratch[26] = emissive[2]; drawScratch[27] = 0;
+      // A glTF mesh's own PBR factors stand in for the entity material.
+      const pf = mesh.pbrFactors && matKind === "pbr" ? mesh.pbrFactors : null;
+      const src: unknown = pf ?? meshComp.material;
+      const color = colorOfMaterial(src);
+      // color.a: the signboard paint strength on paint draws (1 everywhere else, as before).
+      // (multiply draws: color.a = the material's opacity, how far toward its colour the target is pulled)
+      drawScratch[16] = color[0]; drawScratch[17] = color[1]; drawScratch[18] = color[2]; drawScratch[19] = paintK > 0 ? paintK : multiplyK ? opacityOf(meshComp.material) : 1;
+      writeMaterialParams(drawScratch, 20, pf ? "pbr" : meshComp.material.kind, src);
+      drawScratch[22] = alphaMask ? mesh.alphaCutoff! : rimK;
+      // The fill variant reads its strength from params.w (it has no u tiling).
+      if (fillK > 0) drawScratch[23] = fillK;
+      const emissive = emissiveOfMaterial(src);
+      // emissive.a carries the v tiling factor (params.w the u factor; 0 means 1 in the shader) on
+      // textured draws, and the packed rim colour (rimTintOf; 0 = none) on untextured ones and on
+      // fill (character light) draws, which never tile.
+      const textured = hasPbrBaseColorTexture || hasPbrMetallicRoughnessTexture || hasPbrNormalTexture;
+      drawScratch[24] = emissive[0]; drawScratch[25] = emissive[1]; drawScratch[26] = emissive[2]; drawScratch[27] = (textured && fillK <= 0) || rimK <= 0 ? uvScaleComponent(src, 1) : rimTintOf(meshComp.material);
       if (!sameFloats(entityDraw.uploaded, drawScratch, drawScratch.length)) {
         entityDraw.uploaded.set(drawScratch);
         this.device.queue.writeBuffer(entityDraw.drawBuf, 0, drawScratch);
@@ -2743,13 +3383,17 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         mesh.pbrTextureBindGroups ??= new Map<string, GPUBindGroup>();
         let tbg = mesh.pbrTextureBindGroups.get(cacheKey);
         if (!tbg) {
+          const heroKey = entry.compiled.key.hero === true;
+          if (heroKey && !this.heroSampler) {
+            this.heroSampler = this.device.createSampler({ label: "hero/aniso", magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat", maxAnisotropy: 8 });
+          }
           tbg = this.device.createBindGroup({
             layout: entry.compiled.pbrTextureBindGroupLayout,
             entries: [
               ...(hasPbrBaseColorTexture && mesh.baseColorTexture
                 ? [{ binding: 0, resource: mesh.baseColorTexture.createView() }]
                 : []),
-              { binding: 1, resource: this.pbrSampler },
+              { binding: 1, resource: heroKey ? this.heroSampler! : this.pbrSampler },
               ...(hasPbrMetallicRoughnessTexture && mesh.metallicRoughnessTexture
                 ? [{ binding: 2, resource: mesh.metallicRoughnessTexture.createView() }]
                 : []),
@@ -2762,44 +3406,61 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         }
         textureBindGroup = tbg;
       }
-      draws.push({
-        mesh,
-        entry,
-        cacheKey,
-        drawBindGroup: entityDraw.bindGroup,
-        hasSkinning,
-        morphBindGroup,
-        textureBindGroup,
-        // Outlines, unlit cards, and splats do not occlude the key light.
-        // Contact discs are already skipped above while shadows are on.
-        castsShadow:
-          shadowOn &&
-          !e.id.endsWith(".shadow") &&
-          matKind !== "unlit" &&
-          matKind !== "outline" &&
-          matKind !== "splat",
-        instanceCount: 1,
-        instanced: false,
-        ...(alphaMask ? { alphaMask: true } : {}),
-        entityId: e.id,
-        // Skinned vertices are already in world space (identity model).
-        model: hasSkinning ? IDENTITY_M4 : worldMat,
-        hasMorph: !!morphBindGroup,
-        ...(skinEntry ? { skinVbuf: skinEntry.out } : {}),
-      });
+      let heroBindGroup: GPUBindGroup | null = null;
+      if (heroRes && entry.compiled.heroBindGroupLayout) {
+        heroBindGroup = this.heroBindGroupFor(e.id, entry, heroRes, scene, meshComp.material as unknown as Record<string, unknown>, alphaMask ? mesh.alphaCutoff! : 0, lights.local);
+      }
+      const d = this.takeDraw(draws);
+      d.mesh = mesh;
+      d.entry = entry;
+      d.cacheKey = cacheKey;
+      d.drawBindGroup = entityDraw.bindGroup;
+      d.hasSkinning = hasSkinning;
+      d.morphBindGroup = morphBindGroup;
+      d.textureBindGroup = textureBindGroup;
+      // Outlines, unlit cards, and splats do not occlude the key light.
+      // Contact discs are already skipped above while shadows are on.
+      d.castsShadow =
+        shadowOn &&
+        !e.id.endsWith(".shadow") &&
+        matKind !== "unlit" &&
+        matKind !== "outline" &&
+        matKind !== "splat";
+      d.instanceCount = 1;
+      d.instanced = false;
+      d.alphaMask = alphaMask;
+      d.entityId = e.id;
+      // Skinned vertices are already in world space (identity model).
+      d.model = hasSkinning ? IDENTITY_M4 : worldMat;
+      d.hasMorph = !!morphBindGroup;
+      d.skinVbuf = skinEntry ? skinEntry.out : undefined;
+      // Multiply draws ride with the additive ones: after the opaque pass and the sky.
+      d.additive = additiveK || multiplyK;
+      d.heroBindGroup = heroBindGroup;
     }
 
     // ─── Instancing: big groups → one draw each, small ones per entity ──
-    const candidates = this.instanceCandidates;
-    if (candidates.length > 0) {
-      const plan = planInstanceGroups(
-        candidates.map((c) => ({ key: `${c.cacheKey}|${c.meshKey}`, item: c })),
-        INSTANCE_MIN_GROUP,
-      );
-      for (const c of plan.singles) this.pushSingleDraw(c, shadowOn, draws);
-      for (const g of plan.groups) this.pushInstancedDraw(g.key, g.items, shadowOn, draws);
-      candidates.length = 0;
+    // Same plan as planInstanceGroups (instanced-draws.ts): buckets in
+    // first-seen order; members of buckets under INSTANCE_MIN_GROUP draw on
+    // their own (all of them first), then one instanced draw per big bucket.
+    const buckets = this.activeBuckets;
+    const bucketCount = this.activeBucketCount;
+    for (let bi = 0; bi < bucketCount; bi++) {
+      const b = buckets[bi]!;
+      if (b.count < INSTANCE_MIN_GROUP) for (let i = 0; i < b.count; i++) this.pushSingleDraw(b.items[i]!, shadowOn, draws);
     }
+    for (let bi = 0; bi < bucketCount; bi++) {
+      const b = buckets[bi]!;
+      if (b.count >= INSTANCE_MIN_GROUP) this.pushInstancedDraw(b.key, b.items, b.count, shadowOn, draws);
+    }
+    for (let bi = 0; bi < bucketCount; bi++) buckets[bi]!.count = 0;
+    this.activeBucketCount = 0;
+    this.candidateCount = 0;
+    // Ink hulls last (one pipeline, so they draw back to back).
+    for (let i = 0; i < this.inkCount; i++) this.pushInkDraw(this.inkQueue[i]!, draws);
+    // This frame's draws are drawPool[0..drawCount). Trimming only when the
+    // count changed keeps the array's storage in a steady scene.
+    if (draws.length !== this.drawCount) draws.length = this.drawCount;
 
     // ─── Shadow pass: key light depth into the shadow map ──────────────
     const timing = !passTimer && this.timestampSession && this.gpuMsListener ? this.timestampSession : null;
@@ -2808,21 +3469,15 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         this.shadowScratch.set(shadowVP);
         this.device.queue.writeBuffer(this.shadowFrameBuf, 0, this.shadowScratch);
       }
-      const shadowDesc: GPURenderPassDescriptor = {
-        label: "shadow-pass",
-        colorAttachments: [],
-        depthStencilAttachment: {
-          view: this.shadowView!,
-          depthClearValue: 1,
-          depthLoadOp: "clear",
-          depthStoreOp: "store",
-        },
-      };
+      const shadowDesc = this.shadowPassDesc;
+      shadowDesc.depthStencilAttachment!.view = this.shadowView!;
       if (passTimer) {
         shadowDesc.timestampWrites = passTimer.writes("shadow");
       } else if (timing) {
         shadowDesc.timestampWrites = timing.frameBeginWrites();
         timestampBegun = true;
+      } else {
+        (shadowDesc as { timestampWrites?: unknown }).timestampWrites = undefined;
       }
       if (shadowVP2 && this.shadowFrameBuf2 && !sameFloats(this.shadowScratch2, shadowVP2, 16)) {
         this.shadowScratch2.set(shadowVP2);
@@ -2831,17 +3486,19 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       const sp = encoder.beginRenderPass(shadowDesc);
       const mapSize = this.shadowSettings!.mapSize;
       // Near cascade in the left half (or the whole map), far in the right.
-      const cascadesToDraw: Array<[GPUBindGroup, number]> = [[this.shadowFrameBindGroup, 0]];
-      if (shadowVP2 && this.shadowFrameBindGroup2) cascadesToDraw.push([this.shadowFrameBindGroup2, mapSize]);
-      for (const [frameBg, x] of cascadesToDraw) {
+      const cascadeCount = shadowVP2 && this.shadowFrameBindGroup2 ? 2 : 1;
+      for (let ci = 0; ci < cascadeCount; ci++) {
+        const frameBg = ci === 0 ? this.shadowFrameBindGroup : this.shadowFrameBindGroup2!;
+        const x = ci === 0 ? 0 : mapSize;
         sp.setViewport(x, 0, mapSize, mapSize, 0, 1);
         sp.setBindGroup(0, frameBg);
-        let boundShadow = "";
+        // Pipeline variant as a number: stride * 4 + (1 masked, 2 instanced, 3 plain).
+        let boundShadow = -1;
         for (const d of draws) {
           if (!d.castsShadow) continue;
           // glTF MASK casters alpha-test their base colour (skinned ones use the plain pass).
           const maskBg = d.alphaMask && !d.hasSkinning ? this.shadowMaskBindGroupFor(d.mesh) : null;
-          const shadowKey = maskBg ? `${d.mesh.vertexStride}|m` : `${d.mesh.vertexStride}|${d.instanced ? "i" : "s"}`;
+          const shadowKey = d.mesh.vertexStride * 4 + (maskBg ? 1 : d.instanced ? 2 : 3);
           if (shadowKey !== boundShadow) {
             const pipeline = maskBg ? this.shadowMaskPipelineFor(d.mesh.vertexStride) : this.shadowPipelineFor(d.mesh.vertexStride, d.instanced);
             if (!pipeline) continue;
@@ -2862,18 +3519,21 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     const hasPost = this.postRunner && this.postRunner.hdrTexture;
     const hdrView = hasPost ? (this.postRunner!.hdrView ?? this.postRunner!.hdrTexture!.createView()) : view;
     const colorView =
-      this.sampleCount === 4 ? this.msaaTexture!.createView() : hdrView;
-    const clear: GPUColor = opts.clearColor
-      ? { r: opts.clearColor[0], g: opts.clearColor[1], b: opts.clearColor[2], a: 1 }
-      : { r: 0.05, g: 0.06, b: 0.09, a: 1 };
+      this.sampleCount === 4 ? (this.msaaView ??= this.msaaTexture!.createView()) : hdrView;
+    // Descriptors below are persistent objects refilled each frame (WebGPU
+    // copies them at the call), not fresh literals.
+    const clear = this.clearColorScratch;
+    if (opts.clearColor) {
+      clear.r = opts.clearColor[0]; clear.g = opts.clearColor[1]; clear.b = opts.clearColor[2];
+    } else {
+      clear.r = 0.05; clear.g = 0.06; clear.b = 0.09;
+    }
+    clear.a = 1;
 
-    const colorAttachment: GPURenderPassColorAttachment = {
-      view: colorView,
-      clearValue: clear,
-      loadOp: "clear",
-      storeOp: "store",
-    };
-    if (this.sampleCount === 4) colorAttachment.resolveTarget = hdrView;
+    const colorAttachment = this.mainColorAttachment;
+    colorAttachment.view = colorView;
+    colorAttachment.clearValue = clear;
+    (colorAttachment as { resolveTarget?: GPUTextureView | undefined }).resolveTarget = this.sampleCount === 4 ? hdrView : undefined;
 
     // Track 6 — attach `timestampWrites` to the main render pass only
     // when a TimestampSession is live. The 2-slot query set captures
@@ -2892,15 +3552,9 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       this.waterPass.surfaceCount > 0 &&
       !!hasPost &&
       this.sceneColorTexture !== null;
-    const passDescriptor: GPURenderPassDescriptor = {
-      colorAttachments: [colorAttachment],
-      depthStencilAttachment: {
-        view: depthView,
-        depthClearValue: 1,
-        depthLoadOp: "clear",
-        depthStoreOp: "store",
-      },
-    };
+    const passDescriptor = this.mainPassDesc;
+    this.mainDepthAttachment.view = depthView;
+    (passDescriptor as { timestampWrites?: unknown }).timestampWrites = undefined;
     // GPU timer spans the whole frame when the post chain runs: begin on the
     // first pass (shadow pass if one ran, else this one), end on the last post
     // pass. Without post there is only this pass, so it carries both writes.
@@ -2919,7 +3573,10 @@ export class WebGpuLiveRenderer implements LiveRenderer {
 
     let lastBoundPipelineKey = "";
     const stats: RendererFrameStats = { drawCalls: 0, instancedDraws: 0, instancedEntities: 0, entitiesDrawn: 0, triangles: 0 };
+    let additiveDraws = 0;
     for (const d of draws) {
+      // Additive draws go after the sky (below); without any, this loop is exactly as before.
+      if (d.additive) { additiveDraws++; continue; }
       stats.drawCalls += 1;
       stats.entitiesDrawn += d.instanceCount;
       stats.triangles += (d.mesh.indexCount / 3) * d.instanceCount;
@@ -2931,6 +3588,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       }
       pass.setBindGroup(1, d.drawBindGroup);
       if (d.morphBindGroup) pass.setBindGroup(2, d.morphBindGroup);
+      else if (d.heroBindGroup) pass.setBindGroup(2, d.heroBindGroup);
       if (d.textureBindGroup) pass.setBindGroup(3, d.textureBindGroup);
       pass.setVertexBuffer(0, d.hasSkinning ? d.skinVbuf! : d.mesh.vbuf);
       if (d.entry.compiled.key.hasVertexColors && d.mesh.vcbuf) {
@@ -2949,6 +3607,28 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       this.physicalSky.encode(pass, camVP, env.displayView ?? env.equirectView ?? env.dummyEquirectView, hdrOn ? this.hdr!.rotation : 0, this.natural!.sunDisc && !hdrOn);
     } else if (this.skyPass && this.skyEnabled) {
       this.skyPass.encode(pass, camVP, camPos as Vec3);
+    }
+    // Additive unlit (material blend "add", opt-in): after the opaque draws and the sky so the
+    // glow adds onto the finished background; depth-tested against the opaque depth, no writes.
+    if (additiveDraws > 0) {
+      // The sky pass bound its own pipeline and groups: rebind for the first additive draw.
+      lastBoundPipelineKey = "";
+      for (const d of draws) {
+        if (!d.additive) continue;
+        stats.drawCalls += 1;
+        stats.entitiesDrawn += d.instanceCount;
+        stats.triangles += (d.mesh.indexCount / 3) * d.instanceCount;
+        if (d.cacheKey !== lastBoundPipelineKey) {
+          pass.setPipeline(d.entry.compiled.pipeline);
+          pass.setBindGroup(0, this.frameBindGroupFor(d.entry));
+          lastBoundPipelineKey = d.cacheKey;
+        }
+        pass.setBindGroup(1, d.drawBindGroup);
+        pass.setVertexBuffer(0, d.mesh.vbuf);
+        if (d.entry.compiled.key.hasVertexColors && d.mesh.vcbuf) pass.setVertexBuffer(1, d.mesh.vcbuf);
+        pass.setIndexBuffer(d.mesh.ibuf, "uint32");
+        pass.drawIndexed(d.mesh.indexCount, d.instanceCount);
+      }
     }
 
     if (!waterActive) {
@@ -2972,22 +3652,13 @@ export class WebGpuLiveRenderer implements LiveRenderer {
         { texture: this.sceneColorTexture! },
         { width: internal.width, height: internal.height },
       );
-      const waterColorAttachment: GPURenderPassColorAttachment = {
-        view: colorView,
-        loadOp: "load",
-        storeOp: "store",
-      };
-      if (this.sampleCount === 4) waterColorAttachment.resolveTarget = hdrView;
-      const waterRenderPass = encoder.beginRenderPass({
-        label: "water-pass",
-        colorAttachments: [waterColorAttachment],
-        depthStencilAttachment: {
-          view: depthView,
-          depthLoadOp: "load",
-          depthStoreOp: "store",
-        },
-        ...(passTimer ? { timestampWrites: passTimer.writes("water") } : {}),
-      });
+      const waterColorAttachment = this.waterColorAttachment;
+      waterColorAttachment.view = colorView;
+      (waterColorAttachment as { resolveTarget?: GPUTextureView | undefined }).resolveTarget = this.sampleCount === 4 ? hdrView : undefined;
+      this.waterDepthAttachment.view = depthView;
+      const waterDesc = this.waterPassDesc;
+      (waterDesc as { timestampWrites?: unknown }).timestampWrites = passTimer ? passTimer.writes("water") : undefined;
+      const waterRenderPass = encoder.beginRenderPass(waterDesc);
       // Travel direction, the same convention as the frame uniform. The water
       // shader turns it into a toward-light vector with a negation.
       this.waterPass!.encode(waterRenderPass, camVP, camPos as Vec3, lights.key.dir);
@@ -3066,6 +3737,11 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       this.taaHistoryValid = false;
     }
     if (hasPost && !resolved) {
+      // Stylized composite: projection + depth for the ink (single-sample depth only).
+      // The real depth is bound only when ink reads it: binding the depth buffer for a shader read
+      // makes the driver transition (on Intel, resolve) it every frame, which cost ~2.4 ms at
+      // 2868x1320 on Intel UHD even in variants that never sample it. Otherwise a 1x1 stand-in.
+      if (this.postRunner!.styleActive) this.postRunner!.styleFrame(this.sampleCount === 1 && this.stylize?.ink ? depthView : null, camProj[10]!, camProj[14]!, camProj[5]!);
       if (passTimer) {
         this.postRunner!.run(encoder, view, passTimer.spanEnd("post"), passTimer.spanBegin("post"));
       } else {
@@ -3149,7 +3825,7 @@ export class WebGpuLiveRenderer implements LiveRenderer {
       // Masked draws: the motion pass has no alpha test, so a moving cutout
       // would write velocity over the pixels it discarded. They keep the
       // camera reprojection (exact for static impostor cards).
-      if (d.instanced || !d.entityId || !d.model || d.alphaMask) continue;
+      if (d.instanced || !d.entityId || !d.model || d.alphaMask || d.additive) continue;
       const last = this.lastModels.get(d.entityId);
       const moved = !last || !sameFloats(last, d.model, 16);
       const skin = d.hasSkinning ? this.skinCache.get(d.entityId) : undefined;
@@ -3282,6 +3958,16 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     this.msaaTexture?.destroy();
     this.postRunner?.destroy();
     this.temporal?.destroy();
+    this.styleLut?.destroy();
+    this.styleLut = null;
+    this.styleLutView = null;
+    this.styleLutSize = 0;
+    this.styleNoLut?.destroy();
+    this.styleNoLut = null;
+    this.styleNoLutView = null;
+    this.styleNoDepth?.destroy();
+    this.styleNoDepth = null;
+    this.styleNoDepthView = null;
     this.temporal = null;
     this.depthViewCached = null;
     this.skyPass?.destroy();
@@ -3336,18 +4022,37 @@ export class WebGpuLiveRenderer implements LiveRenderer {
     this.shadowInstancedPipelines.clear();
     for (const g of this.instanceGroups.values()) g.buf.destroy();
     this.instanceGroups.clear();
-    this.instanceCandidates.length = 0;
+    this.candidateCount = 0;
+    this.drawCount = 0;
     this.drawList.length = 0;
     for (const entry of this.pipelineCache.values()) {
       entry.frameBuf.destroy();
     }
     this.pipelineCache.clear();
+    this.pipelineFastCache.clear();
+    this.drawPool.length = 0;
+    this.candidatePool.length = 0;
+    this.instanceBuckets.clear();
+    this.activeBuckets.length = 0;
+    this.activeBucketCount = 0;
+    this.giPool.length = 0;
+    this.giFound.length = 0;
+    this.giSortTmp.length = 0;
+    this.giOut.length = 0;
+    this.horizonModel = null;
+    this.skyShValid = false;
+    this.msaaView = null;
     this.frameUploaded.clear();
     this.frameWritten.clear();
     for (const entry of this.entityDrawCache.values()) {
       entry.drawBuf.destroy();
     }
     this.entityDrawCache.clear();
+    for (const h of this.heroDrawCache.values()) h.buf.destroy();
+    this.heroDrawCache.clear();
+    this.heroSampler = null;
+    this.skinComputeDqPipeline = null;
+    this.skinComputeDqUvPipeline = null;
     this.entityMorphCache.clear();
     for (const m of this.meshes.values()) {
       m.vbuf.destroy();
@@ -3633,6 +4338,13 @@ export interface LookOptions {
   lensDirt?: number;
   /** Film grain amount, 0 = off (default). */
   filmGrain?: number;
+  /**
+   * Chromatic aberration in output pixels at the frame edge, 0 = off (default).
+   * Composite path only (no effect under TAA). Meant for short hit pulses.
+   */
+  chromaticAberration?: number;
+  /** Vignette (corner darkening) 0-1, 0 = off (default). Composite path only. */
+  vignette?: number;
 }
 
 export interface RenderFrameOptions {
@@ -3697,16 +4409,117 @@ export function maskCutoff(m: { alphaCutoff?: number; baseColorAlpha?: number })
   return a > 1e-4 ? m.alphaCutoff / a : Number.POSITIVE_INFINITY;
 }
 
+/**
+ * A number that identifies a pipeline variant exactly as pipelineKeyString
+ * does (same inputs, one bit or field each), for the per-frame lookup in
+ * getPipelineFor. -1 for a material kind it does not know (the string path
+ * handles those).
+ */
+export function fastPipelineKey(
+  kind: string,
+  vertexStride: number,
+  sampleCount: number,
+  hasVertexColors: boolean,
+  hasMorphTargets: boolean,
+  hasPbrBaseColorTexture: boolean,
+  hasPbrMetallicRoughnessTexture: boolean,
+  hasPbrNormalTexture: boolean,
+  instanced: boolean,
+  alphaMask: boolean,
+  doubleSided: boolean,
+  natural: boolean,
+  pcss: boolean,
+  toon = false,
+  rim = false,
+  paint = false,
+  ink = false,
+  additive = false,
+  fill = false,
+  hero = false,
+  multiply = false,
+): number {
+  const k = kind === "unlit" ? 0 : kind === "pbr" ? 1 : kind === "cel" ? 2 : kind === "outline" ? 3 : kind === "vrm-mtoon" ? 4 : -1;
+  const s = vertexStride === 6 ? 0 : vertexStride === 8 ? 1 : vertexStride === 16 ? 2 : -1;
+  const m = sampleCount === 1 ? 0 : sampleCount === 4 ? 1 : -1;
+  if (k < 0 || s < 0 || m < 0) return -1;
+  return k | (s << 3) | (m << 5) |
+    (hasVertexColors ? 1 << 6 : 0) | (hasMorphTargets ? 1 << 7 : 0) |
+    (hasPbrBaseColorTexture ? 1 << 8 : 0) | (hasPbrMetallicRoughnessTexture ? 1 << 9 : 0) | (hasPbrNormalTexture ? 1 << 10 : 0) |
+    (instanced ? 1 << 11 : 0) | (alphaMask ? 1 << 12 : 0) | (doubleSided ? 1 << 13 : 0) |
+    (natural ? 1 << 14 : 0) | (pcss ? 1 << 15 : 0) | (toon ? 1 << 16 : 0) | (rim ? 1 << 17 : 0) |
+    (paint ? 1 << 18 : 0) | (ink ? 1 << 19 : 0) | (additive ? 1 << 20 : 0) | (fill ? 1 << 21 : 0) | (hero ? 1 << 22 : 0) | (multiply ? 1 << 23 : 0);
+}
+
+/** Mip levels of a full chain down to 1x1 for a width x height texture. */
+export function mipLevelCountFor(width: number, height: number): number {
+  return Math.floor(Math.log2(Math.max(1, width, height))) + 1;
+}
+
+/** The default mesh key of a mesh component (see meshKeyForEntity). */
+function meshKeyOf(g: MeshComponent["geometry"], mat: MeshComponent["material"]): string {
+  if (g.kind === "primitive") {
+    if (mat && mat.kind === "pbr" && mat.baseColorTexture) {
+      return `primitive:${g.shape}:${mat.baseColorTexture}`;
+    }
+    return `primitive:${g.shape}`;
+  }
+  if (g.kind === "gltf") return `gltf:${g.url}#${g.primitiveIndex ?? 0}`;
+  if (g.kind === "procedural") return `proc:${g.generator}:${g.seed}`;
+  return "cube";
+}
+
 function sameFloats(a: ArrayLike<number>, b: ArrayLike<number>, n: number): boolean {
   for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+const DEFAULT_LIGHT_DIR: Vec3 = Object.freeze([-0.4, -1.0, -0.2]) as unknown as Vec3;
+const DEFAULT_AMBIENT: Vec3 = Object.freeze([0.18, 0.18, 0.22]) as unknown as Vec3;
+
+/** Base colour when a material names none. Shared and read-only (callers never write it). */
+const DEFAULT_BASE_COLOR: Vec3 = Object.freeze([0.7, 0.7, 0.75]) as unknown as Vec3;
+const NO_EMISSIVE: Vec3 = Object.freeze([0, 0, 0]) as unknown as Vec3;
+
+const NO_DIRECTIONAL: FrameLights["extraDirectional"] = [];
+
+function setDirLight(l: { dir: MutVec3; radiance: MutVec3 }, dx: number, dy: number, dz: number, rx: number, ry: number, rz: number): void {
+  l.dir[0] = dx; l.dir[1] = dy; l.dir[2] = dz;
+  l.radiance[0] = rx; l.radiance[1] = ry; l.radiance[2] = rz;
+}
+
+/** Store `v` at k[i]; true when it differs from what was there (NaN always differs). */
+function putInput(k: Float64Array, i: number, v: number): boolean {
+  if (k[i] === v) return false;
+  k[i] = v;
+  return true;
+}
+
+/**
+ * Stable ascending sort of arr[0..n) by `.d` (bottom-up merge sort through
+ * `tmp`, which grows to n once and is reused). Same order as
+ * `arr.slice(0, n).sort((a, b) => a.d - b.d)` for finite distances.
+ */
+export function mergeSortByD<T extends { d: number }>(arr: T[], n: number, tmp: T[]): void {
+  let src = arr, dst = tmp;
+  for (let i = tmp.length; i < n; i++) tmp[i] = arr[i]!;
+  for (let width = 1; width < n; width *= 2) {
+    for (let lo = 0; lo < n; lo += 2 * width) {
+      const mid = Math.min(lo + width, n), hi = Math.min(lo + 2 * width, n);
+      let i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) dst[k++] = src[j]!.d < src[i]!.d ? src[j++]! : src[i++]!;
+      while (i < mid) dst[k++] = src[i++]!;
+      while (j < hi) dst[k++] = src[j++]!;
+    }
+    const t = src; src = dst; dst = t;
+  }
+  if (src !== arr) for (let i = 0; i < n; i++) arr[i] = src[i]!;
 }
 
 function colorOfMaterial(m: { kind: string; baseColor?: Vec3; color?: Vec3 } | unknown): Vec3 {
   const mat = m as { kind: string; baseColor?: Vec3; color?: Vec3 };
   if (mat.baseColor) return mat.baseColor;
   if (mat.color) return mat.color;
-  return [0.7, 0.7, 0.75];
+  return DEFAULT_BASE_COLOR;
 }
 
 /**
@@ -3717,25 +4530,78 @@ function colorOfMaterial(m: { kind: string; baseColor?: Vec3; color?: Vec3 } | u
  */
 function emissiveOfMaterial(m: unknown): Vec3 {
   const mat = m as { emissive?: Vec3 };
-  return mat.emissive ?? [0, 0, 0];
+  return mat.emissive ?? NO_EMISSIVE;
+}
+
+/** Texture repeat along u (0) or v (1) of a PBR material; 0 = untiled (the shader treats 0 as 1). */
+function uvScaleComponent(m: unknown, axis: 0 | 1): number {
+  const s = (m as { uvScale?: [number, number] }).uvScale;
+  if (!s) return 0;
+  const x = Number(s[axis]);
+  return Number.isFinite(x) && x > 0 ? x : 0;
 }
 
 /**
- * Per-material params packed into vec4 for the WGSL shader (see pipeline-factory):
- *   - pbr:       (metallic, roughness, 0, 0)
+ * Per-material params packed into vec4 for the WGSL shader (see pipeline-factory),
+ * written into out[o..o+3] without allocating:
+ *   - pbr:       (metallic, roughness, rim (alphaCutoff on masked draws), uvScale.u)
  *   - cel:       (steps, 0, 0, 0)
  *   - outline:   (width, 0, 0, 0)
  *   - vrm-mtoon: (shadingShift, shadingToony, 0, 0)
  *   - unlit:     (0, 0, 0, 0)
+ * The pbr z slot is the rim strength (0 unless set); the caller overwrites it with the alpha cutoff for masked draws.
+ * `kind` is passed separately so a glTF mesh's own PBR factors (which carry
+ * no kind) can be written as a "pbr" material.
  */
-function paramsOfMaterial(m: unknown): [number, number, number, number] {
+/**
+ * A material's rim colour packed into one float for emissive.a of an untextured draw:
+ * 1 + r8 * 65536 + g8 * 256 + b8 (exact in f32, at most 2^24), 0 when the material has none.
+ */
+export function rimTintOf(m: unknown): number {
+  const c = (m as { rimColor?: ArrayLike<number> }).rimColor;
+  if (!c) return 0;
+  const q = (v: number | undefined) => Math.max(0, Math.min(255, Math.round((Number.isFinite(v) ? (v as number) : 0) * 255)));
+  return 1 + q(c[0]) * 65536 + q(c[1]) * 256 + q(c[2]);
+}
+
+/** Material rim strength (opt-in; 0 when absent or not a positive finite number). */
+export function rimOf(m: Record<string, unknown>): number {
+  const r = Number(m.rim ?? 0);
+  return Number.isFinite(r) && r > 0 ? r : 0;
+}
+
+/** Signboard paint strength (opt-in, phase 5): 0 when absent / not positive, else clamped to 0.01-1. */
+export function paintOf(m: Record<string, unknown>): number {
+  const r = Number(m.paint ?? 0);
+  return Number.isFinite(r) && r > 0 ? Math.min(1, Math.max(0.01, r)) : 0;
+}
+
+/** Unlit opacity (multiply draws): 1 when absent, else clamped to 0-1. */
+export function opacityOf(m: unknown): number {
+  const o = Number((m as { opacity?: unknown }).opacity ?? 1);
+  return Number.isFinite(o) ? Math.min(1, Math.max(0, o)) : 1;
+}
+
+/** Character light strength (opt-in material `fill`): 0 when absent / not a positive finite number. */
+export function fillOf(m: Record<string, unknown>): number {
+  const r = Number(m.fill ?? 0);
+  return Number.isFinite(r) && r > 0 ? r : 0;
+}
+
+/** Ink line width per metre of camera distance (opt-in, phase 5); 0 = no ink hull. */
+export function inkOf(m: Record<string, unknown>): number {
+  const r = Number(m.ink ?? 0);
+  return Number.isFinite(r) && r > 0 ? r : 0;
+}
+
+export function writeMaterialParams(out: { [i: number]: number }, o: number, kind: unknown, m: unknown): void {
   const mat = m as Record<string, unknown>;
-  switch (mat.kind) {
-    case "pbr": return [Number(mat.metallic ?? 0), Number(mat.roughness ?? 0.5), 0, 0];
-    case "cel": return [Number(mat.steps ?? 3), 0, 0, 0];
-    case "outline": return [Number(mat.width ?? 0.02), 0, 0, 0];
-    case "vrm-mtoon": return [Number(mat.shadingShift ?? 0), Number(mat.shadingToony ?? 0.5), 0, 0];
-    default: return [0, 0, 0, 0];
+  switch (kind) {
+    case "pbr": out[o] = Number(mat.metallic ?? 0); out[o + 1] = Number(mat.roughness ?? 0.5); out[o + 2] = rimOf(mat); out[o + 3] = uvScaleComponent(mat, 0); return;
+    case "cel": out[o] = Number(mat.steps ?? 3); out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 0; return;
+    case "outline": out[o] = Number(mat.width ?? 0.02); out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 0; return;
+    case "vrm-mtoon": out[o] = Number(mat.shadingShift ?? 0); out[o + 1] = Number(mat.shadingToony ?? 0.5); out[o + 2] = 0; out[o + 3] = 0; return;
+    default: out[o] = 0; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 0;
   }
 }
 

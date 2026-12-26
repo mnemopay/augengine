@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Gate 4: The Wrenfield Observatory — a small, finished detective game on AugEngine. Suspects are personas with per-player memory and guardrailed LLM dialogue; every fact comes from the rule engine.",
+  "description": "Gate 4: The Wrenfield Observatory \u2014 a small, finished detective game on AugEngine. Suspects are personas with per-player memory and guardrailed LLM dialogue; every fact comes from the rule engine.",
   "scripts": {
     "dev": "vite --port 5193",
     "build": "tsc --noEmit && vite build",
@@ -11,13 +11,23 @@
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test --config playwright.config.ts",
     "adversarial": "node --experimental-strip-types scripts/adversarial.ts",
-    "test": "vitest run server src"
+    "test": "vitest run server src",
+    "build:native": "node scripts/build-native.mjs",
+    "cap:sync": "cap sync ios"
   },
   "dependencies": {
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/splash-screen": "^9.0.2",
+    "@capacitor/status-bar": "^9.0.2",
+    "@capgo/capacitor-in-app-review": "^9.0.0",
+    "@capgo/native-purchases": "^9.0.0",
     "@mnemopay/augengine": "*",
     "@mnemopay/augengine-detective": "*"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.0.0",
     "@playwright/test": "^1.60.0",
     "@types/node": "^20.0.0",
     "@webgpu/types": "^0.1.69",

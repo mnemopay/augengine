@@ -5,7 +5,7 @@
 export * from "./types.js";
 export * from "./math.js";
 export * from "./transform.js";
-export { Scene, validateSceneSpec } from "./scene.js";
+export { Scene, validateSceneSpec, reviveSceneSpec } from "./scene.js";
 export {
   Materials,
   MaterialRegistry,

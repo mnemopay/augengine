@@ -125,9 +125,14 @@ export class VehicleSystem implements GameSystem {
       // 5. Lateral Friction & Drifts
       const lateralVel = v3Dot(vehicle.velocity, right);
       const lateralFriction: MutVec3 = [0, 0, 0];
-      if (vehicle.isGrounded) {
+      if (vehicle.isGrounded && dt > 0) {
         const dynamicGrip = vehicle.handbrake ? (grip * 0.2) : grip;
-        const lateralDecel = -lateralVel * (dynamicGrip / dt);
+        // `grip` is the fraction of lateral velocity removed per 60 Hz frame
+        // (so existing tunings keep their feel at 60 fps); for any other dt
+        // the same per-second decay is applied, which keeps the slide
+        // frame-rate independent instead of removing `grip` per frame.
+        const removed = lateralGripFraction(dynamicGrip, dt);
+        const lateralDecel = -lateralVel * (removed / dt);
         v3Scale(lateralFriction, right, lateralDecel * vehicle.mass);
       }
 
@@ -207,4 +212,15 @@ export class VehicleSystem implements GameSystem {
       scene.setLocalTransform(entity.id, nextPos, nextRot, tx.scale);
     }
   }
+}
+
+/**
+ * Fraction of lateral velocity a tyre with `grip` removes over `dt` seconds.
+ * `grip` is defined per 60 Hz frame (1 = all slide gone in one frame at 60 fps,
+ * 0 = ice), so `lateralGripFraction(g, 1 / 60) === g` and longer or shorter
+ * frames remove the compounded amount: 1 - (1 - g)^(60 dt).
+ */
+export function lateralGripFraction(grip: number, dt: number): number {
+  const g = Math.min(0.999, Math.max(0, grip));
+  return 1 - Math.pow(1 - g, dt * 60);
 }

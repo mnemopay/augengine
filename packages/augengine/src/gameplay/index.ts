@@ -115,3 +115,12 @@ export {
   type ScatterOptions,
   type Placement,
 } from "./terrain-gen.js";
+
+export {
+  StepRunner,
+  type RunnerStep,
+  type RunnerStatus,
+  type StepRunnerOptions,
+} from "./step-runner.js";
+
+export { WaveScript, type WaveDef } from "./wave-script.js";

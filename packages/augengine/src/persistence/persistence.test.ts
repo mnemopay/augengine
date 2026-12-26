@@ -23,6 +23,10 @@ import {
   serialize,
   deserialize,
 } from "./index.js";
+import { loadGlb } from "../scene/loaders/gltf.js";
+import { buildGltfSceneInstance } from "../scene/loaders/gltf-instance.js";
+import { buildBoneMatricesGltf } from "../runtime/live/webgpu/skinning.js";
+import { buildSkinnedCubeGlb } from "../runtime/live/webgpu/skinned-cube-fixture.js";
 
 function buildScene(): Scene {
   const spec: SceneSpec = {
@@ -181,5 +185,77 @@ describe("augengine / persistence — save/load", () => {
     const file = await save(scene);
     file.worldStateHash = "0".repeat(64); // tamper
     await expect(load(file)).rejects.toThrow(/hash mismatch/);
+  });
+});
+
+/**
+ * A saved game with skinned characters. The snapshot flattens the skin's
+ * Float32Array inverse-bind matrices into plain JSON numbers (it has to — JSON
+ * has no typed arrays); loading must turn them back, or the live WebGPU
+ * renderer's per-frame `buildBoneMatricesGltf` call (`.subarray` on a plain
+ * array) throws on the first frame after load.
+ */
+describe("augengine / persistence — skinned characters survive save → load", () => {
+  function skinnedScene(): { scene: Scene; meshId: EntityId } {
+    const loaded = loadGlb(buildSkinnedCubeGlb().bytes);
+    const instance = buildGltfSceneInstance(loaded, { idPrefix: "hero", url: "test://hero.glb" });
+    const scene = new Scene({
+      schemaVersion: 1,
+      source: { kind: "authored", path: "test" },
+      entities: instance.entities,
+    });
+    return { scene, meshId: "hero_node_0" as EntityId };
+  }
+
+  it("the skin's inverse-bind matrices come back as a Float32Array the renderer can skin with", async () => {
+    const { scene, meshId } = skinnedScene();
+    const before = scene.get(meshId)!.components[Tag.Skin]!;
+    const expected = buildBoneMatricesGltf({
+      scene,
+      jointEntityIds: before.jointEntities,
+      inverseBindMatrices: before.inverseBindMatrices,
+    });
+
+    // Through the real wire format: JSON bytes, not an in-memory object.
+    const file = await save(scene, { rngSeed: 3 });
+    const restored = await load(deserialize(serialize(file)));
+
+    const skin = restored.scene.get(meshId)!.components[Tag.Skin]!;
+
+    // Exactly what the WebGPU renderer runs each frame for a skinned entity
+    // (before the fix: TypeError, inverseBindMatrices.subarray is not a function).
+    const after = buildBoneMatricesGltf({
+      scene: restored.scene,
+      jointEntityIds: skin.jointEntities,
+      inverseBindMatrices: skin.inverseBindMatrices,
+    });
+    expect(Array.from(after)).toEqual(Array.from(expected));
+
+    expect(skin.inverseBindMatrices).toBeInstanceOf(Float32Array);
+    expect(skin.inverseBindMatrices.length).toBe(skin.jointEntities.length * 16);
+    expect(skin.jointEntities).toEqual(before.jointEntities);
+    expect(skin.rootEntity).toBe(before.rootEntity);
+  });
+
+  it("restoreSnapshot alone (no hash check) also revives the typed array", () => {
+    const { scene, meshId } = skinnedScene();
+    const snap = JSON.parse(JSON.stringify(captureSnapshot(scene))) as ReturnType<typeof captureSnapshot>;
+    const restored = restoreSnapshot(snap);
+    expect(restored.get(meshId)!.components[Tag.Skin]!.inverseBindMatrices).toBeInstanceOf(Float32Array);
+  });
+
+  it("a skin with fewer matrices than joints (truncated save) is refused with a clear error, not a GPU crash", () => {
+    const { scene, meshId } = skinnedScene();
+    const snap = JSON.parse(JSON.stringify(captureSnapshot(scene))) as ReturnType<typeof captureSnapshot>;
+    const entity = snap.spec.entities.find((e) => e.id === meshId)!;
+    (entity.components[Tag.Skin] as unknown as { inverseBindMatrices: number[] }).inverseBindMatrices.pop();
+    expect(() => restoreSnapshot(snap)).toThrow(/inverseBindMatrices/);
+  });
+
+  it("Scene.fromJson revives skins in authored scene JSON the same way", () => {
+    const { scene, meshId } = skinnedScene();
+    const json = JSON.parse(JSON.stringify(captureSnapshot(scene).spec)) as unknown;
+    const fromJson = Scene.fromJson(json);
+    expect(fromJson.get(meshId)!.components[Tag.Skin]!.inverseBindMatrices).toBeInstanceOf(Float32Array);
   });
 });

@@ -312,6 +312,74 @@ export function resolveEmitterSpec(
   };
 }
 
+/** A resolved spec with its own copies of every array (so it can be patched in place). */
+export function cloneEmitterSpec(s: Readonly<ParticleEmitterSpec>): ParticleEmitterSpec {
+  return {
+    ...s,
+    origin: [s.origin[0], s.origin[1], s.origin[2]],
+    spawnExtent: [s.spawnExtent[0], s.spawnExtent[1], s.spawnExtent[2]],
+    velocityMin: [s.velocityMin[0], s.velocityMin[1], s.velocityMin[2]],
+    velocityMax: [s.velocityMax[0], s.velocityMax[1], s.velocityMax[2]],
+    gravity: [s.gravity[0], s.gravity[1], s.gravity[2]],
+    wind: [s.wind[0], s.wind[1], s.wind[2]],
+    lifetime: [s.lifetime[0], s.lifetime[1]],
+    sizeRange: [s.sizeRange[0], s.sizeRange[1]],
+    tint: [s.tint[0], s.tint[1], s.tint[2]],
+  };
+}
+
+/** resolveVec3(value, target) written into `target` (which must be owned by the caller). */
+function patchVec3(target: Vec3, value: Vec3 | undefined): void {
+  if (!value) return;
+  const x = value[0], y = value[1], z = value[2];
+  const t = target as [number, number, number];
+  t[0] = Number.isFinite(x) ? (x as number) : t[0];
+  t[1] = Number.isFinite(y) ? (y as number) : t[1];
+  t[2] = Number.isFinite(z) ? (z as number) : t[2];
+}
+
+/**
+ * Apply `patch` to an owned, already-resolved spec in place, giving the same
+ * values as resolveEmitterSpec({ ...spec, ...patch }, spec): every field of a
+ * resolved spec is a fixed point of that function, so only patched fields can
+ * change. Capacity and blend changes are not handled here (update() takes the
+ * allocating path for those).
+ */
+export function patchEmitterSpecInPlace(spec: ParticleEmitterSpec, patch: ParticleEmitterOptions): void {
+  if (patch.emissionRate !== undefined) spec.emissionRate = clampNumber(patch.emissionRate, 0, 1e6, spec.emissionRate);
+  patchVec3(spec.origin, patch.origin);
+  patchVec3(spec.spawnExtent, patch.spawnExtent);
+  patchVec3(spec.velocityMin, patch.velocityMin);
+  patchVec3(spec.velocityMax, patch.velocityMax);
+  patchVec3(spec.gravity, patch.gravity);
+  patchVec3(spec.wind, patch.wind);
+  if (patch.buoyancy !== undefined) spec.buoyancy = clampNumber(patch.buoyancy, -1e4, 1e4, spec.buoyancy);
+  if (patch.drag !== undefined) spec.drag = clampNumber(patch.drag, 0, 100, spec.drag);
+  if (patch.turbulence !== undefined) spec.turbulence = clampNumber(patch.turbulence, 0, 1e3, spec.turbulence);
+  if (patch.turbulenceFrequency !== undefined) spec.turbulenceFrequency = clampNumber(patch.turbulenceFrequency, 0, 1e3, spec.turbulenceFrequency);
+  if (patch.lifetime) {
+    const lo = clampNumber(patch.lifetime[0] ?? spec.lifetime[0], 1e-3, 120, spec.lifetime[0]);
+    const hi = clampNumber(patch.lifetime[1] ?? spec.lifetime[1], 1e-3, 120, spec.lifetime[1]);
+    spec.lifetime[0] = Math.min(lo, hi);
+    spec.lifetime[1] = Math.max(lo, hi);
+  }
+  if (patch.sizeRange) {
+    const lo = clampNumber(patch.sizeRange[0] ?? spec.sizeRange[0], 1e-4, 100, spec.sizeRange[0]);
+    const hi = clampNumber(patch.sizeRange[1] ?? spec.sizeRange[1], 1e-4, 100, spec.sizeRange[1]);
+    spec.sizeRange[0] = Math.min(lo, hi);
+    spec.sizeRange[1] = Math.max(lo, hi);
+  }
+  if (patch.coolRate !== undefined) spec.coolRate = clampNumber(patch.coolRate, 0.01, 32, spec.coolRate);
+  if (patch.growth !== undefined) spec.growth = clampNumber(patch.growth, -0.99, 32, spec.growth);
+  patchVec3(spec.tint, patch.tint);
+  if (patch.intensity !== undefined) spec.intensity = clampNumber(patch.intensity, 0, 1e4, spec.intensity);
+  if (patch.alphaScale !== undefined) spec.alphaScale = clampNumber(patch.alphaScale, 0, 1, spec.alphaScale);
+  if (patch.softness !== undefined) spec.softness = clampNumber(patch.softness, 0.05, 32, spec.softness);
+  if (patch.colorMode !== undefined) spec.colorMode = patch.colorMode;
+  if (patch.seed !== undefined) spec.seed = Number.isFinite(patch.seed) ? Math.abs(Math.floor(patch.seed)) % 0x1000000 : spec.seed % 0x1000000;
+  if (patch.active !== undefined) spec.active = patch.active;
+}
+
 /** GPU storage bytes a pool of `capacity` particles occupies. */
 export function particleGpuBytes(capacity: number): number {
   return Math.max(0, Math.floor(capacity)) * PARTICLE_STRIDE_BYTES;
@@ -450,6 +518,15 @@ export function packDrawParams(
   out[30] = colorModeCode(spec.colorMode);
   out[31] = spec.growth;
   return out;
+}
+
+/**
+ * Alpha blend that records particle COVERAGE in the target's alpha: dst.a *= (1 - src.a), so
+ * 1 = no particle over this pixel. Only used while the renderer's ink stylization is on (the ink
+ * pass then skips edges a translucent plume covers); colour blending is unchanged.
+ */
+export function particleCoverageBlendState(blend: ParticleBlend): GPUBlendState {
+  return { color: particleBlendState(blend).color, alpha: { srcFactor: "zero", dstFactor: "one-minus-src-alpha", operation: "add" } };
 }
 
 /** Premultiplied blend state for each supported mode. */
@@ -725,6 +802,8 @@ export interface ParticlePassOptions {
 interface EmitterSlot {
   id: string;
   spec: ParticleEmitterSpec;
+  /** True once `spec` and its arrays belong to this slot alone (patched in place by update()). */
+  ownsSpec?: boolean;
   particleBuffer: GPUBuffer;
   simParamsBuffer: GPUBuffer;
   drawParamsBuffer: GPUBuffer;
@@ -747,7 +826,14 @@ export class ParticlePass {
   private readonly drawLayout: GPUBindGroupLayout;
   private readonly drawModule: GPUShaderModule;
   private readonly drawPipelines = new Map<ParticleBlend, GPURenderPipeline>();
+  /** Coverage-recording variants (particleCoverageBlendState), built only when coverage is on. */
+  private readonly coveragePipelines = new Map<ParticleBlend, GPURenderPipeline>();
+  /** Write particle coverage into the target alpha (stylize ink). Off by default. */
+  coverageAlpha = false;
   private readonly emitters = new Map<string, EmitterSlot>();
+  /** Emitters in draw order (alpha first, then additive; insertion order within each). */
+  private readonly drawOrder: EmitterSlot[] = [];
+  private drawOrderDirty = true;
   private readonly simScratch = new Float32Array(SIM_PARAMS_BYTES / 4);
   private readonly drawScratch = new Float32Array(DRAW_PARAMS_BYTES / 4);
   private elapsed = 0;
@@ -794,8 +880,9 @@ export class ParticlePass {
   }
 
   /** Lazily compile the render pipeline for a blend mode. */
-  private pipelineFor(blend: ParticleBlend): GPURenderPipeline {
-    const cached = this.drawPipelines.get(blend);
+  private pipelineFor(blend: ParticleBlend, coverage = false): GPURenderPipeline {
+    const cache = coverage ? this.coveragePipelines : this.drawPipelines;
+    const cached = cache.get(blend);
     if (cached) return cached;
     const pipeline = this.device.createRenderPipeline({
       label: `particles/draw-${blend}`,
@@ -807,7 +894,7 @@ export class ParticlePass {
       fragment: {
         module: this.drawModule,
         entryPoint: "fs_main",
-        targets: [{ format: this.targetFormat, blend: particleBlendState(blend) }],
+        targets: [{ format: this.targetFormat, blend: coverage ? particleCoverageBlendState(blend) : particleBlendState(blend) }],
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
       // Test against opaque geometry so the world occludes particles, but
@@ -820,7 +907,7 @@ export class ParticlePass {
       },
       multisample: { count: this.sampleCount },
     });
-    this.drawPipelines.set(blend, pipeline);
+    cache.set(blend, pipeline);
     return pipeline;
   }
 
@@ -830,6 +917,7 @@ export class ParticlePass {
    */
   attach(id: string, options: ParticleEmitterOptions = {}, base: Readonly<ParticleEmitterSpec> = FIRE_PRESET): ParticleEmitterSpec {
     this.detach(id);
+    this.drawOrderDirty = true;
     const spec = resolveEmitterSpec(options, base);
     const particleBuffer = this.device.createBuffer({
       label: `particles/pool[${id}]`,
@@ -892,9 +980,24 @@ export class ParticlePass {
   update(id: string, patch: ParticleEmitterOptions): ParticleEmitterSpec | null {
     const slot = this.emitters.get(id);
     if (!slot) return null;
+    // Hosts patch emitters every frame (a car's smoke follows its wheels), so
+    // the common case writes the resolved values into the slot's own spec
+    // instead of building a new spec and arrays per call. The values are
+    // exactly what resolveEmitterSpec({ ...spec, ...patch }, spec) gives.
+    // Callers holding the returned spec see later patches (it is the live one).
+    if ((patch.capacity === undefined || patch.capacity === slot.spec.capacity) && (patch.blend === undefined || patch.blend === slot.spec.blend)) {
+      if (!slot.ownsSpec) {
+        slot.spec = cloneEmitterSpec(slot.spec);
+        slot.ownsSpec = true;
+      }
+      patchEmitterSpecInPlace(slot.spec, patch);
+      return slot.spec;
+    }
+    this.drawOrderDirty = true;
     const next = resolveEmitterSpec({ ...slot.spec, ...patch }, slot.spec);
     if (next.capacity !== slot.spec.capacity) return this.attach(id, next, next);
     slot.spec = next;
+    slot.ownsSpec = false;
     this.pipelineFor(next.blend);
     return next;
   }
@@ -916,6 +1019,7 @@ export class ParticlePass {
     slot.simParamsBuffer.destroy();
     slot.drawParamsBuffer.destroy();
     this.emitters.delete(id);
+    this.drawOrderDirty = true;
   }
 
   get emitterCount(): number {
@@ -976,14 +1080,20 @@ export class ParticlePass {
     let boundBlend: ParticleBlend | null = null;
     // Alpha-blended emitters first, then additive. Additive is
     // order-independent, so this is the only ordering that matters.
-    const ordered = [...this.emitters.values()].sort(
-      (a, b) => (a.spec.blend === "alpha" ? 0 : 1) - (b.spec.blend === "alpha" ? 0 : 1),
-    );
+    // Rebuilt only when an emitter is attached, detached or changes blend.
+    if (this.drawOrderDirty) {
+      const ordered = this.drawOrder;
+      ordered.length = 0;
+      for (const slot of this.emitters.values()) if (slot.spec.blend === "alpha") ordered.push(slot);
+      for (const slot of this.emitters.values()) if (slot.spec.blend !== "alpha") ordered.push(slot);
+      this.drawOrderDirty = false;
+    }
+    const ordered = this.drawOrder;
     for (const slot of ordered) {
       packDrawParams(this.drawScratch, viewProj, right, up, slot.spec);
       this.device.queue.writeBuffer(slot.drawParamsBuffer, 0, this.drawScratch);
       if (boundBlend !== slot.spec.blend) {
-        pass.setPipeline(this.pipelineFor(slot.spec.blend));
+        pass.setPipeline(this.pipelineFor(slot.spec.blend, this.coverageAlpha));
         boundBlend = slot.spec.blend;
       }
       pass.setBindGroup(0, slot.drawBindGroup);

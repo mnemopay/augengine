@@ -66,6 +66,22 @@ function namesKiller(c: CaseDef): RegExp {
   return re;
 }
 const TIME_TOKEN = /\b\d{1,2}[:.]\d{2}\b/g;
+/** Clock times in words ("half past ten", "at eleven", "midnight"): the model may only repeat ones the gist has. */
+const WORD_TIME =
+  /\b(?:(?:half|quarter|twenty(?:-five)?|ten|five)\s+(?:past|to)\s+\w+|(?:at|by|around|about|after|before|till|until)\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b|\w+\s+o'clock|midnight|noon)\b/g;
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const wordIn = (word: string, text: string) => new RegExp(`\\b${escapeRe(word)}\\b`, "i").test(text);
+
+/** Words that name the other people in the case (first and last names). */
+function otherNames(c: CaseDef, self: SuspectId): string[] {
+  return c.suspectOrder.filter((id) => id !== self).flatMap((id) => c.suspects[id]!.name.toLowerCase().split(/\s+/));
+}
+
+/** Words that name a room of the case: its id and its first question keyword ("kitchen", "band room"). */
+function roomWords(c: CaseDef): string[] {
+  return [...new Set([...c.rooms.map((r) => r.id), ...c.roomKeywords.map(([, words]) => words[0]!.trim())].filter((w) => w.length > 3))];
+}
 
 function norm(s: string): string {
   return s.toLowerCase().replace(/[’']/g, "'");
@@ -143,6 +159,12 @@ export function validateLine(line: string, ctx: DialogueContext): Validation {
     const canon = m.replace(".", ":");
     if (!gist.includes(canon) && !gist.includes(m)) reasons.push(`time:${m}`);
   }
+  for (const m of text.match(WORD_TIME) ?? []) if (!gist.includes(m)) reasons.push(`time:${m}`);
+  // No new people: naming someone the gist doesn't name is how a model points at a killer
+  // ("It was Desmond") or invents a sighting. The suspect's own name is fine.
+  for (const n of otherNames(c, s.id)) if (wordIn(n, text) && !wordIn(n, gist)) reasons.push(`name:${n}`);
+  // No new places: a room the gist doesn't mention (and the detective didn't ask about) is an invented whereabouts.
+  for (const r of roomWords(c)) if (wordIn(r, text) && !wordIn(r, gist) && !wordIn(r, asked)) reasons.push(`room:${r}`);
   return { ok: reasons.length === 0, reasons };
 }
 
